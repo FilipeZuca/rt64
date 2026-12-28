@@ -605,7 +605,32 @@ namespace RT64 {
             scratchFbChangePool.reset();
             fbManager.resetOperations();
             framebufferRenderer->ambientOcclusionLevel = workload.extended.ambientOcclusionLevel;
+            framebufferRenderer->contactShadowLevel = workload.extended.contactShadowLevel;
+            framebufferRenderer->cloudShadowLevel = workload.extended.cloudShadowLevel;
+            framebufferRenderer->globalIlluminationLevel = workload.extended.globalIlluminationLevel;
             framebufferRenderer->bloomLevel = workload.extended.bloomLevel;
+            framebufferRenderer->depthOfFieldMode = workload.extended.depthOfFieldMode;
+            framebufferRenderer->depthOfFieldDistance = workload.extended.depthOfFieldDistance;
+            framebufferRenderer->depthOfFieldStrength = workload.extended.depthOfFieldStrength;
+            framebufferRenderer->depthOfFieldTags = workload.extended.depthOfFieldTags;
+            framebufferRenderer->viewCutCount = workload.extended.viewCutCount;
+            framebufferRenderer->space = { workload.extended.lightDirection, workload.extended.lightRight, workload.extended.worldOrigin, workload.extended.worldUp };
+            framebufferRenderer->waterLevel = workload.extended.waterLevel;
+            framebufferRenderer->waterTextures = workload.extended.waterTextures;
+            framebufferRenderer->fadingCasterTags = workload.extended.fadingCasterTags;
+            framebufferRenderer->fadingCasterStrength = workload.extended.fadingCasterStrength;
+            framebufferRenderer->shadowCasterTags = workload.extended.shadowCasterTags;
+            if (prevFrame.matched && (w < prevFrame.workloads.size())) {
+                // Follows the interpolated camera. After a cut the previous direction means nothing.
+                const auto &cur = workload.extended;
+                const auto &prev = workloads[prevFrame.workloads[w]].extended;
+                auto dot = [](const interop::float3 &a, const interop::float3 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+                auto mix = [&](const interop::float3 &a, const interop::float3 &b) { return interop::float3{ a.x + (b.x - a.x) * curFrameWeight, a.y + (b.y - a.y) * curFrameWeight, a.z + (b.z - a.z) * curFrameWeight }; };
+                if ((cur.viewCutCount == prev.viewCutCount) && (dot(cur.lightDirection, prev.lightDirection) > 0.7f) && (dot(cur.lightRight, prev.lightRight) > 0.7f)) {
+                    framebufferRenderer->space = { mix(prev.lightDirection, cur.lightDirection), mix(prev.lightRight, cur.lightRight), mix(prev.worldOrigin, cur.worldOrigin), mix(prev.worldUp, cur.worldUp) };
+                }
+            }
+
             framebufferRenderer->resetFramebuffers(ext.workloadGraphicsWorker, ubershadersVisible, workload.extended.ditherNoiseStrength, targetManager.multisampling);
 
 #       if RT_ENABLED

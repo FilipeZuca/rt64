@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <chrono>
 #include <stdint.h>
+#include <unordered_set>
 
 #include "common/rt64_emulator_configuration.h"
 #include "common/rt64_user_configuration.h"
@@ -41,10 +43,18 @@ namespace RT64 {
         std::vector<uint32_t> instanceIndices;
 
         // Positions in the instance indices where the post effects are recorded before drawing. UINT32_MAX if they're not used.
-        uint32_t occlusionPosition = UINT32_MAX;
-        uint32_t bloomPosition = UINT32_MAX;
+        uint32_t lightingPosition = UINT32_MAX;
+        uint32_t waterPosition = UINT32_MAX;
+        uint32_t focusPosition = UINT32_MAX;
+        uint32_t sceneEndPosition = UINT32_MAX;
         PostEffects::SceneProjection projection;
+        PostEffects::SceneSpace space;
         std::vector<uint32_t> cutoutPositions;
+        std::vector<std::pair<uint32_t, float>> shadowCasters; // Position and strength of the shadow.
+        std::vector<std::pair<uint32_t, bool>> water; // Position and whether the fog covers it.
+        std::vector<float> characterDistances; // From the camera, of the ones that are on the screen.
+        float focusDistance = 0.0f;
+        float focusStrength = 0.0f;
 
         RasterScene();
     };
@@ -111,7 +121,31 @@ namespace RT64 {
         const ShaderLibrary *shaderLibrary = nullptr;
         std::unique_ptr<PostEffects> postEffects;
         uint8_t ambientOcclusionLevel = 0;
+        uint8_t contactShadowLevel = 0;
+        uint8_t cloudShadowLevel = 0;
+        PostEffects::SceneSpace space; // In the view space of the scene.
+        uint32_t shadowCasterTags = 0;
+        uint32_t fadingCasterTags = 0;
+        float fadingCasterStrength = 1.0f;
+        uint8_t globalIlluminationLevel = 0;
         uint8_t bloomLevel = 0;
+        uint8_t waterLevel = 0;
+        const std::unordered_set<uint64_t> *waterTextures = nullptr;
+        uint8_t depthOfFieldMode = 0;
+        float depthOfFieldDistance = 0.0f;
+        float depthOfFieldStrength = 0.0f;
+        uint32_t depthOfFieldTags = 0;
+        uint32_t viewCutCount = 0;
+
+        // What the depth of field is focused on. It moves to a new distance over a few frames.
+        struct Focus {
+            float distance = 0.0f;
+            float strength = 0.0f;
+            uint32_t viewCutCount = 0;
+            std::chrono::steady_clock::time_point time;
+        };
+
+        Focus focus;
 
 #   if RT_ENABLED
         const RenderTexture *blueNoiseTexture = nullptr;
@@ -177,6 +211,7 @@ namespace RT64 {
         bool submitDepthAccess(RenderWorker *worker, RenderFramebufferStorage *fbStorage, bool readOnly, bool &depthState);
         void submitRasterScene(RenderWorker *worker, const Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, const RasterScene &rasterScene, bool &depthState);
         void addFramebuffer(const DrawParams &p);
+        void updateFocus(RasterScene &rasterScene);
         void endFramebuffers(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, bool rtEnabled);
         void recordSetup(RenderWorker *worker, std::vector<BufferUploader *> bufferUploaders, RSPProcessor *rspProcessor, VertexProcessor *vertexProcessor, const OutputBuffers *outputBuffers, bool rtEnabled);
         void recordFramebuffer(RenderWorker *worker, uint32_t framebufferIndex);

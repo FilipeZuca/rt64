@@ -138,6 +138,7 @@ namespace RT64 {
     struct DrawCallTile {
         LoadTile loadTile;
         uint64_t tmemHashOrID;
+        uint64_t paletteHash; // Of the 16 colors of a 4-bit texture, 0 for the rest. Stays the same when a game animates the texture itself.
         uint16_t sampleWidth;
         uint16_t sampleHeight;
         uint16_t lineWidth;

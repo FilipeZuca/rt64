@@ -640,6 +640,9 @@ namespace RT64 {
                 return;
             }
 
+            const bool paletteUsed = (callTile.tlut > 0) && (callTile.loadTile.siz == G_IM_SIZ_4b);
+            callTile.paletteHash = paletteUsed ? XXH3_64bits(&rdp->TMEM[(RDP_TMEM_WORDS >> 1) + (callTile.loadTile.palette << 4)], sizeof(uint64_t) << 4) : 0;
+
             if (!callTile.tileCopyUsed) {
                 if (callTile.tmemHashOrID != 0) {
                     textureManager.uploadEmpty(this, ext.textureCache, workload.submissionFrame, callTile.sampleWidth, callTile.sampleHeight, callTile.tmemHashOrID);
@@ -782,7 +785,24 @@ namespace RT64 {
         // Copy the current state's extended parameters into the workload.
         workload.extended.ditherNoiseStrength = extended.ditherNoiseStrength;
         workload.extended.ambientOcclusionLevel = extended.ambientOcclusionLevel;
+        workload.extended.contactShadowLevel = extended.contactShadowLevel;
+        workload.extended.cloudShadowLevel = extended.cloudShadowLevel;
+        workload.extended.globalIlluminationLevel = extended.globalIlluminationLevel;
         workload.extended.bloomLevel = extended.bloomLevel;
+        workload.extended.depthOfFieldMode = extended.depthOfFieldMode;
+        workload.extended.depthOfFieldDistance = extended.depthOfFieldDistance;
+        workload.extended.depthOfFieldStrength = extended.depthOfFieldStrength;
+        workload.extended.depthOfFieldTags = extended.depthOfFieldTags;
+        workload.extended.viewCutCount = extended.viewCutCount;
+        workload.extended.lightDirection = extended.lightDirection;
+        workload.extended.lightRight = extended.lightRight;
+        workload.extended.worldOrigin = extended.worldOrigin;
+        workload.extended.worldUp = extended.worldUp;
+        workload.extended.waterLevel = extended.waterLevel;
+        workload.extended.waterTextures = extended.waterTextures;
+        workload.extended.fadingCasterTags = extended.fadingCasterTags;
+        workload.extended.fadingCasterStrength = extended.fadingCasterStrength;
+        workload.extended.shadowCasterTags = extended.shadowCasterTags;
         workload.extended.texcoordWrapPoint = extended.texcoordWrapPoint;
 
         auto emitTileWarning = [&](CommandWarning warning, size_t tileIndex) {

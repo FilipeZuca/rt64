@@ -23,7 +23,24 @@ namespace RT64 {
         extended.testZIndexCount = 0;
         extended.ditherNoiseStrength = 1.0f;
         extended.ambientOcclusionLevel = 0;
+        extended.contactShadowLevel = 0;
+        extended.cloudShadowLevel = 0;
+        extended.globalIlluminationLevel = 0;
         extended.bloomLevel = 0;
+        extended.depthOfFieldMode = 0;
+        extended.depthOfFieldDistance = 0.0f;
+        extended.depthOfFieldStrength = 0.0f;
+        extended.depthOfFieldTags = 0;
+        extended.viewCutCount = 0;
+        extended.lightDirection = {};
+        extended.lightRight = {};
+        extended.worldOrigin = {};
+        extended.worldUp = {};
+        extended.waterLevel = 0;
+        extended.waterTextures = nullptr;
+        extended.fadingCasterTags = 0;
+        extended.fadingCasterStrength = 1.0f;
+        extended.shadowCasterTags = 0;
 
         commandWarnings.clear();
         spriteCommands.clear();

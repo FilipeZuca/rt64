@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <unordered_set>
+
 #include "render/rt64_buffer_uploader.h"
 #include "shared/rt64_extra_params.h"
 #include "shared/rt64_gpu_tile.h"
@@ -239,7 +241,24 @@ namespace RT64 {
             uint32_t testZIndexCount = 0;
             float ditherNoiseStrength = 1.0f;
             uint8_t ambientOcclusionLevel = 0;
+            uint8_t contactShadowLevel = 0;
+            uint8_t cloudShadowLevel = 0;
+            uint8_t globalIlluminationLevel = 0;
             uint8_t bloomLevel = 0;
+            uint8_t depthOfFieldMode = 0;
+            float depthOfFieldDistance = 0.0f;
+            float depthOfFieldStrength = 0.0f;
+            uint32_t depthOfFieldTags = 0;
+            uint32_t viewCutCount = 0;
+            interop::float3 lightDirection = {};
+            interop::float3 lightRight = {};
+            interop::float3 worldOrigin = {};
+            interop::float3 worldUp = {};
+            uint8_t waterLevel = 0;
+            const std::unordered_set<uint64_t> *waterTextures = nullptr;
+            uint32_t fadingCasterTags = 0;
+            float fadingCasterStrength = 1.0f;
+            uint32_t shadowCasterTags = 0;
             hlslpp::float2 texcoordWrapPoint = {};
         } extended;
 

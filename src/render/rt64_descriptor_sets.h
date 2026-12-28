@@ -478,11 +478,19 @@ namespace RT64 {
     struct PostEffectsDescriptorSet : RenderDescriptorSetBase {
         uint32_t gInput;
         uint32_t gDepth;
+        uint32_t gSecondInput;
+        uint32_t gThirdInput;
+        uint32_t gNearestSampler;
+        uint32_t gLinearSampler;
 
-        PostEffectsDescriptorSet(RenderDevice *device = nullptr) {
+        PostEffectsDescriptorSet(const SamplerLibrary &samplerLibrary, RenderDevice *device = nullptr) {
             builder.begin();
             gInput = builder.addTexture(1);
             gDepth = builder.addTexture(2);
+            gSecondInput = builder.addTexture(3);
+            gThirdInput = builder.addTexture(4);
+            gNearestSampler = builder.addImmutableSampler(5, samplerLibrary.nearest.clampClamp.get());
+            gLinearSampler = builder.addImmutableSampler(6, samplerLibrary.linear.clampClamp.get());
             builder.end();
 
             if (device != nullptr) {

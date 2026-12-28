@@ -130,7 +130,24 @@ namespace RT64 {
             float ditherNoiseStrength = 1.0f;
             bool extendRDRAM = false;
             uint8_t ambientOcclusionLevel = 0; // 0 is off, 1 is low and 2 is high.
+            uint8_t contactShadowLevel = 0;
+            uint8_t cloudShadowLevel = 0;
+            uint8_t globalIlluminationLevel = 0;
             uint8_t bloomLevel = 0;
+            uint8_t waterLevel = 0;
+            const std::unordered_set<uint64_t> *waterTextures = nullptr; // Hashes of the textures that are water, or the ones of their palettes. They have to outlive the renderer.
+            uint8_t depthOfFieldMode = 0; // 0 is off, 1 blurs what is past depthOfFieldDistance and 2 what is behind the characters (the draw calls with shadowCasterTags).
+            float depthOfFieldDistance = 0.0f; // Mode 1: everything up to this distance is sharp.
+            float depthOfFieldStrength = 0.0f; // Mode 1: blur of the background, from 0 to 1.
+            uint32_t depthOfFieldTags = 0; // Which transparent draw calls stay sharp near the focus, as in shadowCasterTags. They leave no depth.
+            uint32_t viewCutCount = 0; // Changes every time the camera jumps somewhere else, so the focus jumps too.
+            interop::float3 lightDirection = {}; // For the shadows: toward the light, in the view space of the 3D scene.
+            interop::float3 lightRight = {}; // Any direction perpendicular to the light that stays put in the world.
+            interop::float3 worldOrigin = {}; // Where the origin of the world is, in the same view space.
+            interop::float3 worldUp = {}; // In the same view space.
+            uint32_t fadingCasterTags = 0; // Which of the shadowCasterTags get fadingCasterStrength for their shadow, from 0 to 1.
+            float fadingCasterStrength = 1.0f;
+            uint32_t shadowCasterTags = 0; // Which draw calls cast shadows: bit N for the matrix groups with N in the top 4 bits of their ID.
         };
 
         Extended extended;

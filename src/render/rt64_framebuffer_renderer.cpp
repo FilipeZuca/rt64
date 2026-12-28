@@ -150,7 +150,7 @@ namespace RT64 {
         frameParams.ditherNoiseStrength = 1.0f;
 
         shaderUploader = std::make_unique<BufferUploader>(worker->device);
-        postEffects = std::make_unique<PostEffects>(graphicsAPI);
+        postEffects = std::make_unique<PostEffects>(graphicsAPI, shaderLibrary->samplerLibrary);
         descCommonSet = std::make_unique<FramebufferRendererDescriptorCommonSet>(shaderLibrary->samplerLibrary, worker->device->getCapabilities().raytracing, worker->device);
 
 #   if RT_ENABLED
@@ -514,30 +514,53 @@ namespace RT64 {
             switchToGraphicsPipeline();
         }
 
-        auto recordPostEffects = [&](uint32_t position) {
-            if (position == rasterScene.occlusionPosition) {
-                switchToDepthRead();
+        PostEffects::SceneDraws sceneDraws;
+        sceneDraws.positionView = indexedVertexViews[0];
+        sceneDraws.indexView = indexBufferView;
+        sceneDraws.viewport = framebuffer.viewport;
+        auto addDraw = [&](uint32_t drawPosition, float strength, std::vector<PostEffects::SceneDraws::Draw> &draws, bool fog = true) {
+            const InstanceDrawCall &drawCall = instanceDrawCallVector[rasterScene.instanceIndices[drawPosition]];
+            if ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && !drawCall.triangles.vertexTestZ) {
+                // Same math as RasterVS.
+                const interop::float2 screenScale = drawCall.triangles.screenScale;
+                const interop::float2 screenOffset = drawCall.triangles.screenOffset;
+                const interop::float2 positionScale = { 2.0f / framebuffer.resolution.x * screenScale.x, -2.0f / framebuffer.resolution.y * screenScale.y };
+                draws.push_back({ drawCall.triangles.indexStart, drawCall.triangles.faceCount * 3, positionScale, { screenOffset.x - screenScale.x, screenOffset.y + screenScale.y }, strength, fog });
+            }
+        };
 
-                PostEffects::Cutouts cutouts;
-                cutouts.positionView = indexedVertexViews[0];
-                cutouts.indexView = indexBufferView;
-                cutouts.viewport = framebuffer.viewport;
+        auto recordPostEffects = [&](uint32_t position) {
+            if (position == rasterScene.lightingPosition) {
+                switchToDepthRead();
                 for (uint32_t cutoutPosition : rasterScene.cutoutPositions) {
-                    const InstanceDrawCall &drawCall = instanceDrawCallVector[rasterScene.instanceIndices[cutoutPosition]];
-                    if ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && !drawCall.triangles.vertexTestZ) {
-                        // Same math as RasterVS.
-                        const interop::float2 screenScale = drawCall.triangles.screenScale;
-                        const interop::float2 screenOffset = drawCall.triangles.screenOffset;
-                        const interop::float2 positionScale = { 2.0f / framebuffer.resolution.x * screenScale.x, -2.0f / framebuffer.resolution.y * screenScale.y };
-                        cutouts.draws.push_back({ drawCall.triangles.indexStart, drawCall.triangles.faceCount * 3, positionScale, { screenOffset.x - screenScale.x, screenOffset.y + screenScale.y } });
-                    }
+                    addDraw(cutoutPosition, 1.0f, sceneDraws.cutouts);
                 }
 
-                postEffects->recordAmbientOcclusion(worker, fbStorage, rasterScene.projection, cutouts, ambientOcclusionLevel);
+                for (const auto &[casterPosition, strength] : rasterScene.shadowCasters) {
+                    addDraw(casterPosition, strength, sceneDraws.shadowCasters);
+                }
+
+                postEffects->recordLighting(worker, fbStorage, rasterScene.projection, sceneDraws, ambientOcclusionLevel, contactShadowLevel, cloudShadowLevel, globalIlluminationLevel, rasterScene.space, shaderLibrary);
                 switchToGraphicsPipeline();
             }
 
-            if (position == rasterScene.bloomPosition) {
+            if (position == rasterScene.waterPosition) {
+                switchToDepthRead();
+                for (const auto &[waterPosition, fog] : rasterScene.water) {
+                    addDraw(waterPosition, 1.0f, sceneDraws.water, fog);
+                }
+
+                postEffects->recordWater(worker, fbStorage, rasterScene.projection, sceneDraws, waterLevel, rasterScene.space, shaderLibrary);
+                switchToGraphicsPipeline();
+            }
+
+            if (position == rasterScene.focusPosition) {
+                switchToDepthRead();
+                postEffects->recordDepthOfField(worker, fbStorage, rasterScene.projection, rasterScene.focusDistance, rasterScene.focusStrength, shaderLibrary);
+                switchToGraphicsPipeline();
+            }
+
+            if (position == rasterScene.sceneEndPosition) {
                 switchToDepthRead();
                 postEffects->recordBloom(worker, fbStorage, rasterScene.projection, bloomLevel, shaderLibrary);
                 switchToGraphicsPipeline();
@@ -1496,38 +1519,95 @@ namespace RT64 {
         // after the last draw call that writes depth, so the transparent ones that follow it (shots, explosions) stay clean.
         const uint32_t MinimumSceneDepthWrites = 12;
         const int16_t FullClipRatios[] = { 1, 1, -1, -1 };
-        const bool postEffectsUsed = ((ambientOcclusionLevel > 0) || (bloomLevel > 0)) && (p.fbStorage->colorTarget != nullptr) && (p.fbStorage->colorWriteDepthRead != nullptr);
+        const bool lightingUsed = (ambientOcclusionLevel > 0) || (contactShadowLevel > 0) || (cloudShadowLevel > 0) || (globalIlluminationLevel > 0);
+        const bool waterUsed = (waterLevel > 0) && (waterTextures != nullptr);
+        const bool focusUsed = (depthOfFieldMode > 0) || (focus.strength > 0.0f);
+        const bool postEffectsUsed = (lightingUsed || focusUsed || waterUsed || (bloomLevel > 0)) && (p.fbStorage->colorTarget != nullptr) && (p.fbStorage->colorWriteDepthRead != nullptr);
         uint32_t sceneDepthWrites = 0;
         uint32_t sceneDepthEnd = 0;
         uint32_t sceneEnd = UINT32_MAX;
+        std::vector<std::pair<uint32_t, float>> transparentDraws; // Position and distance from the camera.
+        auto hasTag = [&](const GameCall &call, uint32_t tags) {
+            const uint32_t matrixId = drawData.transformGroups[drawData.worldTransformGroups[call.callDesc.minWorldMatrix]].matrixId;
+            return (matrixId != G_EX_ID_AUTO) && ((tags >> (matrixId >> 28)) & 1);
+        };
+
+        auto sceneFogIndex = [&](const GameCall &call) {
+            const bool fogUsed = (call.callDesc.triangleCount > 0) && interop::Blender::usesStandardFogCycle(call.callDesc.otherMode);
+            return fogUsed ? drawData.fogIndices[drawData.faceIndices[call.meshDesc.faceIndicesStart]] : 0U;
+        };
+
+        auto isWater = [&](const GameCall &call) {
+            for (uint32_t i = 0; i < call.callDesc.tileCount; i++) {
+                const DrawCallTile &callTile = drawData.callTiles[call.callDesc.tileIndex + i];
+                if ((waterTextures->count(callTile.tmemHashOrID) > 0) || (waterTextures->count(callTile.paletteHash) > 0)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
         auto trackScene = [&](const Projection &proj, const GameCall &call, uint32_t position) {
             const interop::OtherMode &otherMode = call.callDesc.otherMode;
+            if (waterUsed && otherMode.zCmp() && (proj.type == Projection::Type::Perspective) && isWater(call)) {
+                rasterScene.water.push_back({ position, sceneFogIndex(call) > 0 });
+            }
+
             if (otherMode.zUpd() && (proj.type == Projection::Type::Perspective)) {
-                const FixedRect viewportRect = drawData.rspViewports[proj.transformsIndex].rect(FullClipRatios);
+                const interop::RSPViewport &viewport = drawData.rspViewports[proj.transformsIndex];
+                const FixedRect viewportRect = viewport.rect(FullClipRatios);
                 const interop::float4x4 &matrix = drawData.projTransforms[proj.transformsIndex];
                 const bool fillsScreen = (viewportRect.width(false, true) * 10 >= fbPair.scissorRect.width(false, true) * 9) && (viewportRect.height(false, true) * 10 >= fbPair.scissorRect.height(false, true) * 9);
-                if (!fillsScreen || (matrix[2][3] == 0.0f) || (matrix[1][1] == 0.0f)) {
+                if (!fillsScreen || (matrix[2][3] == 0.0f) || (matrix[1][1] == 0.0f) || (viewport.scale.z == 0.0f)) {
                     return;
                 }
 
                 sceneDepthWrites++;
                 sceneDepthEnd = position + 1;
-                if (otherMode.cvgXAlpha() && (ambientOcclusionLevel > 0)) {
+                if (otherMode.cvgXAlpha() && lightingUsed) {
                     rasterScene.cutoutPositions.push_back(position);
                 }
 
-                rasterScene.projection.depthAdd = matrix[2][2] / matrix[2][3];
-                rasterScene.projection.depthMul = matrix[3][2];
+                if (hasTag(call, shadowCasterTags)) {
+                    if (contactShadowLevel > 0) {
+                        rasterScene.shadowCasters.push_back({ position, hasTag(call, fadingCasterTags) ? fadingCasterStrength : 1.0f });
+                    }
+
+                    // The game places everything in view space already, so the origin of the matrix is enough to know where it is.
+                    const interop::float4x4 &world = drawData.worldTransforms[call.callDesc.minWorldMatrix];
+                    const float distance = world[3][2] * matrix[2][3];
+                    if ((distance > 1.0f) && (std::abs(world[3][0] * matrix[0][0]) < distance) && (std::abs(world[3][1] * matrix[1][1]) < distance)) {
+                        rasterScene.characterDistances.push_back(distance);
+                    }
+                }
+
+                // The viewport of the game doesn't cover the whole depth range, and far away a small difference is a lot of distance.
+                const float depthScale = 2.0f * viewport.scale.z;
+                const float depthOffset = 2.0f * viewport.translate.z - 1.0f;
+                rasterScene.projection.depthAdd = matrix[2][2] / matrix[2][3] * depthScale + depthOffset;
+                rasterScene.projection.depthMul = matrix[3][2] * depthScale;
                 rasterScene.projection.tanHalfFovY = 1.0f / std::abs(matrix[1][1]);
 
-                const uint32_t fogIndex = (call.callDesc.triangleCount > 0) ? drawData.fogIndices[drawData.faceIndices[call.meshDesc.faceIndicesStart]] : 0;
-                if ((fogIndex > 0) && interop::Blender::usesStandardFogCycle(otherMode)) {
-                    rasterScene.projection.fogMul = drawData.rspFog[fogIndex - 1].mul;
-                    rasterScene.projection.fogOffset = drawData.rspFog[fogIndex - 1].offset;
+                // The axes of the game's view space can point either way. The projection tells which way they end up on the screen.
+                const interop::float3 axes = { std::copysign(1.0f, matrix[0][0]), std::copysign(1.0f, matrix[1][1]), std::copysign(1.0f, matrix[2][3]) };
+                auto toShaders = [&](const interop::float3 &v) { return interop::float3{ axes.x * v.x, axes.y * v.y, axes.z * v.z }; };
+                rasterScene.space.lightDirection = toShaders(space.lightDirection);
+                rasterScene.space.lightRight = toShaders(space.lightRight);
+                rasterScene.space.worldOrigin = toShaders(space.worldOrigin);
+                rasterScene.space.worldUp = toShaders(space.worldUp);
+
+                const uint32_t fogIndex = sceneFogIndex(call);
+                if (fogIndex > 0) {
+                    rasterScene.projection.fogMul = drawData.rspFog[fogIndex - 1].mul / depthScale;
+                    rasterScene.projection.fogOffset = drawData.rspFog[fogIndex - 1].offset - rasterScene.projection.fogMul * depthOffset;
                 }
             }
             else if (!otherMode.zCmp() && (sceneDepthWrites >= MinimumSceneDepthWrites)) {
                 sceneEnd = position;
+            }
+            else if (focusUsed && (proj.type == Projection::Type::Perspective) && hasTag(call, depthOfFieldTags)) {
+                transparentDraws.push_back({ position, drawData.worldTransforms[call.callDesc.minWorldMatrix][3][2] * drawData.projTransforms[proj.transformsIndex][2][3] });
             }
         };
         for (uint32_t pr = 0; (pr < fbPair.projectionCount) && (globalCallIndex < p.maxGameCall); pr++) {
@@ -1842,11 +1922,71 @@ namespace RT64 {
         checkRtScene(rtScene);
 #   endif
         if (sceneDepthWrites >= MinimumSceneDepthWrites) {
-            rasterScene.occlusionPosition = (ambientOcclusionLevel > 0) ? sceneDepthEnd : UINT32_MAX;
-            rasterScene.bloomPosition = (bloomLevel > 0) ? std::min(sceneEnd, uint32_t(rasterScene.instanceIndices.size())) : UINT32_MAX;
+            if (focusUsed) {
+                updateFocus(rasterScene);
+            }
+
+            sceneEnd = std::min(sceneEnd, uint32_t(rasterScene.instanceIndices.size()));
+            rasterScene.lightingPosition = lightingUsed ? sceneDepthEnd : UINT32_MAX;
+            rasterScene.sceneEndPosition = (bloomLevel > 0) ? sceneEnd : UINT32_MAX;
+            if (rasterScene.focusStrength > 0.0f) {
+                // The transparent objects, shots and effects leave no depth, so they would get the blur of what is behind them.
+                rasterScene.focusPosition = sceneEnd;
+                for (const auto &[position, distance] : transparentDraws) {
+                    if ((position >= sceneDepthEnd) && (distance > 0.0f) && (distance < 2.0f * rasterScene.focusDistance)) {
+                        rasterScene.focusPosition = std::min(position, sceneEnd);
+                        break;
+                    }
+                }
+            }
+
+            // Transparent water is drawn after everything that leaves depth. The blur comes after it.
+            if (!rasterScene.water.empty()) {
+                rasterScene.waterPosition = std::min(std::max(sceneDepthEnd, rasterScene.water.back().first + 1), sceneEnd);
+                if (rasterScene.focusPosition != UINT32_MAX) {
+                    rasterScene.focusPosition = std::max(rasterScene.focusPosition, rasterScene.waterPosition);
+                }
+            }
         }
 
         checkRasterScene(rasterScene);
+    }
+
+    void FramebufferRenderer::updateFocus(RasterScene &rasterScene) {
+        const float GroupDepth = 3.0f; // Mode 2: characters this many times farther than the nearest one still belong to the shot.
+        const float CloseUpDistance = 500.0f; // Mode 2: up to here the background gets the full blur, and less in wider shots.
+        const float SmoothingTime = (depthOfFieldMode == 2) ? 0.12f : 0.2f;
+        float distance = focus.distance;
+        float strength = 0.0f;
+        const std::vector<float> &distances = rasterScene.characterDistances;
+        if (depthOfFieldMode == 1) {
+            distance = std::max(depthOfFieldDistance, 1.0f);
+            strength = depthOfFieldStrength;
+        }
+        else if ((depthOfFieldMode == 2) && !distances.empty()) {
+            const float nearest = *std::min_element(distances.begin(), distances.end());
+            distance = nearest;
+            for (float d : distances) {
+                distance = (d < (nearest * GroupDepth)) ? std::max(distance, d) : distance;
+            }
+
+            strength = std::clamp(CloseUpDistance / distance, 0.35f, 1.0f);
+            distance *= 1.15f; // The matrix is in the middle of the body.
+        }
+
+        // The focus travels between distances like the one of a real camera, but a cut shows the new shot in focus right away.
+        // This isn't called while there is no blur, so the time since the last call can be long.
+        const auto now = std::chrono::steady_clock::now();
+        const bool cut = (viewCutCount != focus.viewCutCount);
+        const float elapsed = std::min(std::chrono::duration<float>(now - focus.time).count(), 0.034f);
+        const float weight = cut ? 1.0f : (1.0f - std::exp(-elapsed / SmoothingTime));
+        focus.distance = (cut || (focus.strength <= 0.0f)) ? distance : (focus.distance * std::pow(distance / focus.distance, weight));
+        focus.strength += (strength - focus.strength) * weight;
+        focus.strength = (focus.strength > 0.01f) || (strength > 0.0f) ? focus.strength : 0.0f;
+        focus.viewCutCount = viewCutCount;
+        focus.time = now;
+        rasterScene.focusDistance = focus.distance;
+        rasterScene.focusStrength = focus.strength;
     }
 
     void FramebufferRenderer::endFramebuffers(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, bool rtEnabled) {
