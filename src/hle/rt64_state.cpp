@@ -781,6 +781,8 @@ namespace RT64 {
         
         // Copy the current state's extended parameters into the workload.
         workload.extended.ditherNoiseStrength = extended.ditherNoiseStrength;
+        workload.extended.ambientOcclusionLevel = extended.ambientOcclusionLevel;
+        workload.extended.bloomLevel = extended.bloomLevel;
         workload.extended.texcoordWrapPoint = extended.texcoordWrapPoint;
 
         auto emitTileWarning = [&](CommandWarning warning, size_t tileIndex) {

@@ -604,6 +604,8 @@ namespace RT64 {
             // Add all framebuffer pairs to the framebuffer renderer and setup the operations.
             scratchFbChangePool.reset();
             fbManager.resetOperations();
+            framebufferRenderer->ambientOcclusionLevel = workload.extended.ambientOcclusionLevel;
+            framebufferRenderer->bloomLevel = workload.extended.bloomLevel;
             framebufferRenderer->resetFramebuffers(ext.workloadGraphicsWorker, ubershadersVisible, workload.extended.ditherNoiseStrength, targetManager.multisampling);
 
 #       if RT_ENABLED

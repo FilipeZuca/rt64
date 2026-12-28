@@ -129,6 +129,8 @@ namespace RT64 {
             bool vertexTestZActive = false;
             float ditherNoiseStrength = 1.0f;
             bool extendRDRAM = false;
+            uint8_t ambientOcclusionLevel = 0; // 0 is off, 1 is low and 2 is high.
+            uint8_t bloomLevel = 0;
         };
 
         Extended extended;

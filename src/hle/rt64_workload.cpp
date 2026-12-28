@@ -22,6 +22,8 @@ namespace RT64 {
         workloadId = 0;
         extended.testZIndexCount = 0;
         extended.ditherNoiseStrength = 1.0f;
+        extended.ambientOcclusionLevel = 0;
+        extended.bloomLevel = 0;
 
         commandWarnings.clear();
         spriteCommands.clear();

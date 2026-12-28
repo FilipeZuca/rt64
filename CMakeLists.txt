@@ -371,6 +371,7 @@ set (SOURCES
     "${PROJECT_SOURCE_DIR}/src/render/rt64_look_at_processor.cpp"
     "${PROJECT_SOURCE_DIR}/src/render/rt64_native_target.cpp"
     "${PROJECT_SOURCE_DIR}/src/render/rt64_optimus.cpp"
+    "${PROJECT_SOURCE_DIR}/src/render/rt64_post_effects.cpp"
     "${PROJECT_SOURCE_DIR}/src/render/rt64_projection_processor.cpp"
     "${PROJECT_SOURCE_DIR}/src/render/rt64_raster_shader.cpp"
     "${PROJECT_SOURCE_DIR}/src/render/rt64_raster_shader_cache.cpp"
@@ -524,6 +525,18 @@ build_compute_shader(rt64 "src/shaders/LuminanceHistogramCS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders/PostBlendDitherNoiseAddPS.hlsl" "-D ADD_MODE")
 build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders/PostBlendDitherNoiseSubPS.hlsl" "-D SUB_MODE")
 build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders/PostBlendDitherNoiseSubNegativePS.hlsl" "-D SUB_MODE" "-D NEGATIVE_MODE")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionDepthPS.hlsl" "-D AO_DEPTH")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionDepthPSMS.hlsl" "-D AO_DEPTH" "-D MULTISAMPLING")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionCutoutPS.hlsl" "-D AO_CUTOUT")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionCutoutPSMS.hlsl" "-D AO_CUTOUT" "-D MULTISAMPLING")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionPS.hlsl" "-D AO_OCCLUSION")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionBlurPS.hlsl" "-D AO_BLUR")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionCompositePS.hlsl" "-D AO_COMPOSITE")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionCompositePSMS.hlsl" "-D AO_COMPOSITE" "-D MULTISAMPLING")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/BloomExtractPS.hlsl" "-D BLOOM_EXTRACT")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/BloomExtractPSMS.hlsl" "-D BLOOM_EXTRACT" "-D MULTISAMPLING")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/BloomBlurPS.hlsl" "-D BLOOM_BLUR")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/BloomCompositePS.hlsl" "-D BLOOM_COMPOSITE")
 build_compute_shader(rt64 "src/shaders/RSPModifyCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPProcessCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPWorldCS.hlsl")
@@ -546,6 +559,7 @@ build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/Textu
 build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSRegular.hlsl")
 build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSPixel.hlsl" "-D PIXEL_ANTIALIASING")
 build_vertex_shader( rt64 "src/shaders/FullScreenVS.hlsl")
+build_vertex_shader( rt64 "src/shaders/OcclusionCutoutVS.hlsl")
 build_vertex_shader( rt64 "src/shaders/Im3DVS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/ComposePS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/DebugPS.hlsl")

@@ -19,6 +19,7 @@
 #include "rt64_buffer_uploader.h"
 #include "rt64_descriptor_sets.h"
 #include "rt64_framebuffer_renderer_call.h"
+#include "rt64_post_effects.h"
 #include "rt64_raster_shader_cache.h"
 #include "rt64_render_target.h"
 #include "rt64_rsp_processor.h"
@@ -38,6 +39,12 @@ namespace RT64 {
 
     struct RasterScene {
         std::vector<uint32_t> instanceIndices;
+
+        // Positions in the instance indices where the post effects are recorded before drawing. UINT32_MAX if they're not used.
+        uint32_t occlusionPosition = UINT32_MAX;
+        uint32_t bloomPosition = UINT32_MAX;
+        PostEffects::SceneProjection projection;
+        std::vector<uint32_t> cutoutPositions;
 
         RasterScene();
     };
@@ -102,6 +109,9 @@ namespace RT64 {
         std::unique_ptr<RSPVertexTestZDescriptorSet> vertexTestZSet;
         interop::FrameParams frameParams;
         const ShaderLibrary *shaderLibrary = nullptr;
+        std::unique_ptr<PostEffects> postEffects;
+        uint8_t ambientOcclusionLevel = 0;
+        uint8_t bloomLevel = 0;
 
 #   if RT_ENABLED
         const RenderTexture *blueNoiseTexture = nullptr;
@@ -118,6 +128,7 @@ namespace RT64 {
             std::set<RenderTarget *> transitionRenderTargetSet;
             RenderTargetDrawCall renderTargetDrawCall;
             RenderViewport viewport;
+            interop::float2 resolution;
         };
 
         std::vector<Framebuffer> framebufferVector;

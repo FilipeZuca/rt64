@@ -150,6 +150,7 @@ namespace RT64 {
         frameParams.ditherNoiseStrength = 1.0f;
 
         shaderUploader = std::make_unique<BufferUploader>(worker->device);
+        postEffects = std::make_unique<PostEffects>(graphicsAPI);
         descCommonSet = std::make_unique<FramebufferRendererDescriptorCommonSet>(shaderLibrary->samplerLibrary, worker->device->getCapabilities().raytracing, worker->device);
 
 #   if RT_ENABLED
@@ -175,6 +176,7 @@ namespace RT64 {
         frameParams.viewUbershaders = ubershadersVisible;
         frameParams.ditherNoiseStrength = ditherNoiseStrength;
         framebufferCount = 0;
+        postEffects->reset();
 
         // Create dummy color target if it hasn't been created yet.
         if (dummyColorTarget == nullptr) {
@@ -511,8 +513,42 @@ namespace RT64 {
         if (fbStorage->colorTarget != nullptr) {
             switchToGraphicsPipeline();
         }
+
+        auto recordPostEffects = [&](uint32_t position) {
+            if (position == rasterScene.occlusionPosition) {
+                switchToDepthRead();
+
+                PostEffects::Cutouts cutouts;
+                cutouts.positionView = indexedVertexViews[0];
+                cutouts.indexView = indexBufferView;
+                cutouts.viewport = framebuffer.viewport;
+                for (uint32_t cutoutPosition : rasterScene.cutoutPositions) {
+                    const InstanceDrawCall &drawCall = instanceDrawCallVector[rasterScene.instanceIndices[cutoutPosition]];
+                    if ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && !drawCall.triangles.vertexTestZ) {
+                        // Same math as RasterVS.
+                        const interop::float2 screenScale = drawCall.triangles.screenScale;
+                        const interop::float2 screenOffset = drawCall.triangles.screenOffset;
+                        const interop::float2 positionScale = { 2.0f / framebuffer.resolution.x * screenScale.x, -2.0f / framebuffer.resolution.y * screenScale.y };
+                        cutouts.draws.push_back({ drawCall.triangles.indexStart, drawCall.triangles.faceCount * 3, positionScale, { screenOffset.x - screenScale.x, screenOffset.y + screenScale.y } });
+                    }
+                }
+
+                postEffects->recordAmbientOcclusion(worker, fbStorage, rasterScene.projection, cutouts, ambientOcclusionLevel);
+                switchToGraphicsPipeline();
+            }
+
+            if (position == rasterScene.bloomPosition) {
+                switchToDepthRead();
+                postEffects->recordBloom(worker, fbStorage, rasterScene.projection, bloomLevel, shaderLibrary);
+                switchToGraphicsPipeline();
+            }
+        };
         
-        for (uint32_t i : rasterScene.instanceIndices) {
+        const uint32_t instanceCount = uint32_t(rasterScene.instanceIndices.size());
+        for (uint32_t position = 0; position < instanceCount; position++) {
+            recordPostEffects(position);
+
+            const uint32_t i = rasterScene.instanceIndices[position];
             const InstanceDrawCall &drawCall = instanceDrawCallVector[i];
             switch (drawCall.type) {
             case InstanceDrawCall::Type::IndexedTriangles: 
@@ -638,6 +674,8 @@ namespace RT64 {
             }
         }
 
+        recordPostEffects(instanceCount);
+
         // Mark targets for resolve.
         if (fbStorage->colorTarget != nullptr) {
             fbStorage->colorTarget->markForResolve();
@@ -653,6 +691,7 @@ namespace RT64 {
         dummyDepthTargetView.reset();
         dummyColorTarget.reset();
         dummyDepthTarget.reset();
+        postEffects->updateMultisampling();
 #   if RT_ENABLED
         if (rtResources != nullptr) {
             rtResources->updateMultisampling();
@@ -1442,6 +1481,7 @@ namespace RT64 {
         const float originalWidth = p.fbWidth * p.resolutionScale.y;
         const float commonHeight = float(p.targetHeight);
         framebuffer.viewport = RenderViewport(0.0f, 0.0f, wideWidth, commonHeight);
+        framebuffer.resolution = fbParams.resolution;
         
         const interop::float2 halfViewportSize = { framebuffer.viewport.width / 2.0f, framebuffer.viewport.height / 2.0f };
         const interop::float2 halfPixelOffset = { 1.0f / framebuffer.viewport.width, -1.0f / framebuffer.viewport.height };
@@ -1450,6 +1490,46 @@ namespace RT64 {
         uint32_t vertexTestZFaceIndicesStart = 0;
         int32_t vertexTestZCallIndex = -1;
         RenderViewport viewportClip;
+
+        // The post effects go between the 3D scene and the HUD. The scene is what a perspective projection that fills the screen
+        // draws with depth, and the HUD starts at the first draw call after it that doesn't test the depth. Occlusion goes right
+        // after the last draw call that writes depth, so the transparent ones that follow it (shots, explosions) stay clean.
+        const uint32_t MinimumSceneDepthWrites = 12;
+        const int16_t FullClipRatios[] = { 1, 1, -1, -1 };
+        const bool postEffectsUsed = ((ambientOcclusionLevel > 0) || (bloomLevel > 0)) && (p.fbStorage->colorTarget != nullptr) && (p.fbStorage->colorWriteDepthRead != nullptr);
+        uint32_t sceneDepthWrites = 0;
+        uint32_t sceneDepthEnd = 0;
+        uint32_t sceneEnd = UINT32_MAX;
+        auto trackScene = [&](const Projection &proj, const GameCall &call, uint32_t position) {
+            const interop::OtherMode &otherMode = call.callDesc.otherMode;
+            if (otherMode.zUpd() && (proj.type == Projection::Type::Perspective)) {
+                const FixedRect viewportRect = drawData.rspViewports[proj.transformsIndex].rect(FullClipRatios);
+                const interop::float4x4 &matrix = drawData.projTransforms[proj.transformsIndex];
+                const bool fillsScreen = (viewportRect.width(false, true) * 10 >= fbPair.scissorRect.width(false, true) * 9) && (viewportRect.height(false, true) * 10 >= fbPair.scissorRect.height(false, true) * 9);
+                if (!fillsScreen || (matrix[2][3] == 0.0f) || (matrix[1][1] == 0.0f)) {
+                    return;
+                }
+
+                sceneDepthWrites++;
+                sceneDepthEnd = position + 1;
+                if (otherMode.cvgXAlpha() && (ambientOcclusionLevel > 0)) {
+                    rasterScene.cutoutPositions.push_back(position);
+                }
+
+                rasterScene.projection.depthAdd = matrix[2][2] / matrix[2][3];
+                rasterScene.projection.depthMul = matrix[3][2];
+                rasterScene.projection.tanHalfFovY = 1.0f / std::abs(matrix[1][1]);
+
+                const uint32_t fogIndex = (call.callDesc.triangleCount > 0) ? drawData.fogIndices[drawData.faceIndices[call.meshDesc.faceIndicesStart]] : 0;
+                if ((fogIndex > 0) && interop::Blender::usesStandardFogCycle(otherMode)) {
+                    rasterScene.projection.fogMul = drawData.rspFog[fogIndex - 1].mul;
+                    rasterScene.projection.fogOffset = drawData.rspFog[fogIndex - 1].offset;
+                }
+            }
+            else if (!otherMode.zCmp() && (sceneDepthWrites >= MinimumSceneDepthWrites)) {
+                sceneEnd = position;
+            }
+        };
         for (uint32_t pr = 0; (pr < fbPair.projectionCount) && (globalCallIndex < p.maxGameCall); pr++) {
             const Projection &proj = fbPair.projections[pr];
             if (proj.scissorRect.isNull()) {
@@ -1746,6 +1826,10 @@ namespace RT64 {
                 else 
 #           endif
                 {
+                    if (postEffectsUsed && (sceneEnd == UINT32_MAX)) {
+                        trackScene(proj, call, uint32_t(rasterScene.instanceIndices.size()));
+                    }
+
                     rasterScene.instanceIndices.push_back(instanceIndex);
                 }
 
@@ -1757,6 +1841,11 @@ namespace RT64 {
 #   if RT_ENABLED
         checkRtScene(rtScene);
 #   endif
+        if (sceneDepthWrites >= MinimumSceneDepthWrites) {
+            rasterScene.occlusionPosition = (ambientOcclusionLevel > 0) ? sceneDepthEnd : UINT32_MAX;
+            rasterScene.bloomPosition = (bloomLevel > 0) ? std::min(sceneEnd, uint32_t(rasterScene.instanceIndices.size())) : UINT32_MAX;
+        }
+
         checkRasterScene(rasterScene);
     }
 

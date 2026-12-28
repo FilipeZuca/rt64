@@ -475,6 +475,22 @@ namespace RT64 {
         }
     };
 
+    struct PostEffectsDescriptorSet : RenderDescriptorSetBase {
+        uint32_t gInput;
+        uint32_t gDepth;
+
+        PostEffectsDescriptorSet(RenderDevice *device = nullptr) {
+            builder.begin();
+            gInput = builder.addTexture(1);
+            gDepth = builder.addTexture(2);
+            builder.end();
+
+            if (device != nullptr) {
+                create(device);
+            }
+        }
+    };
+
     struct RenderTargetCopyDescriptorSet : RenderDescriptorSetBase {
         uint32_t gInput;
 

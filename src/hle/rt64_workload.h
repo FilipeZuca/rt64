@@ -238,6 +238,8 @@ namespace RT64 {
         struct {
             uint32_t testZIndexCount = 0;
             float ditherNoiseStrength = 1.0f;
+            uint8_t ambientOcclusionLevel = 0;
+            uint8_t bloomLevel = 0;
             hlslpp::float2 texcoordWrapPoint = {};
         } extended;
 
