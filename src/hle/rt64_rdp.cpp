@@ -1061,6 +1061,11 @@ namespace RT64 {
         extended.global.rectAspect = aspect;
     }
 
+    void RDP::setRectMotion(const interop::float2 &previousMotion, const interop::float2 &motion) {
+        extended.global.rectPreviousMotion = previousMotion;
+        extended.global.rectMotion = motion;
+    }
+
     void RDP::forceUpscale2D(bool force) {
         extended.drawExtendedFlags.forceUpscale2D = force;
         state->updateDrawStatusAttribute(DrawAttribute::ExtendedFlags);
@@ -1083,6 +1088,8 @@ namespace RT64 {
         extended.global.rect = ExtendedAlignment();
         extended.global.scissor = ExtendedAlignment();
         extended.global.rectAspect = G_EX_ASPECT_AUTO;
+        extended.global.rectPreviousMotion = { 0.0f, 0.0f };
+        extended.global.rectMotion = { 0.0f, 0.0f };
     }
     
     void RDP::drawTris(uint32_t triCount, const float *pos, const float *tc, const float *col, uint8_t tile, uint8_t levels) {
@@ -1182,7 +1189,12 @@ namespace RT64 {
         // tolerance of one pixel from the scissor coordinates.
         const FixedRect &scissorRect = state->rdp->scissorRectStack[scissorStackSize - 1];
         const bool fixRectLR = state->ext.enhancementConfig->rect.fixRectLR;
-        if (!scissorRect.isNull() && fixRectLR) {
+
+        // What a moving rectangle loses at the edge would show up as a gap next to its neighbor.
+        const interop::float2 &previousMotion = extended.global.rectPreviousMotion;
+        const interop::float2 &motion = extended.global.rectMotion;
+        const bool moving = (previousMotion.x != 0.0f) || (previousMotion.y != 0.0f) || (motion.x != 0.0f) || (motion.y != 0.0f);
+        if (!scissorRect.isNull() && fixRectLR && !moving) {
             if ((abs(scissorRect.lrx - lrx) <= 4) && (ulx < scissorRect.lrx)) {
                 lrx = scissorRect.lrx;
             }
@@ -1235,6 +1247,8 @@ namespace RT64 {
         drawCall.rectLeftOrigin = extAlignment.leftOrigin;
         drawCall.rectRightOrigin = extAlignment.rightOrigin;
         drawCall.rectAspect = extended.global.rectAspect;
+        drawCall.rectPreviousMotion = extended.global.rectPreviousMotion;
+        drawCall.rectMotion = extended.global.rectMotion;
 
         if (flushedState) {
             state->loadDrawState();

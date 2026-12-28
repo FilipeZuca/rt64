@@ -30,11 +30,13 @@ namespace RT64 {
         extended.depthOfFieldMode = 0;
         extended.depthOfFieldDistance = 0.0f;
         extended.depthOfFieldStrength = 0.0f;
+        extended.depthOfFieldSubjectTags = 0;
         extended.depthOfFieldTags = 0;
         extended.viewCutCount = 0;
         extended.lightDirection = {};
         extended.lightRight = {};
-        extended.worldOrigin = {};
+        extended.cameraPosition = {};
+        extended.viewInterpolated = true;
         extended.worldUp = {};
         extended.waterLevel = 0;
         extended.waterTextures = nullptr;

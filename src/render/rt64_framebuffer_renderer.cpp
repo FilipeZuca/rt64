@@ -1557,7 +1557,7 @@ namespace RT64 {
             if (otherMode.zUpd() && (proj.type == Projection::Type::Perspective)) {
                 const interop::RSPViewport &viewport = drawData.rspViewports[proj.transformsIndex];
                 const FixedRect viewportRect = viewport.rect(FullClipRatios);
-                const interop::float4x4 &matrix = drawData.projTransforms[proj.transformsIndex];
+                const interop::float4x4 &matrix = drawData.modProjTransforms[proj.transformsIndex];
                 const bool fillsScreen = (viewportRect.width(false, true) * 10 >= fbPair.scissorRect.width(false, true) * 9) && (viewportRect.height(false, true) * 10 >= fbPair.scissorRect.height(false, true) * 9);
                 if (!fillsScreen || (matrix[2][3] == 0.0f) || (matrix[1][1] == 0.0f) || (viewport.scale.z == 0.0f)) {
                     return;
@@ -1573,13 +1573,12 @@ namespace RT64 {
                     if (contactShadowLevel > 0) {
                         rasterScene.shadowCasters.push_back({ position, hasTag(call, fadingCasterTags) ? fadingCasterStrength : 1.0f });
                     }
+                }
 
-                    // The game places everything in view space already, so the origin of the matrix is enough to know where it is.
-                    const interop::float4x4 &world = drawData.worldTransforms[call.callDesc.minWorldMatrix];
-                    const float distance = world[3][2] * matrix[2][3];
-                    if ((distance > 1.0f) && (std::abs(world[3][0] * matrix[0][0]) < distance) && (std::abs(world[3][1] * matrix[1][1]) < distance)) {
-                        rasterScene.characterDistances.push_back(distance);
-                    }
+                if (depthOfFieldMode == 2) {
+                    rasterScene.depthCalls.push_back({ call.meshDesc.faceIndicesStart, call.callDesc.triangleCount, hasTag(call, depthOfFieldSubjectTags), bool(call.shaderDesc.flags.culling) });
+                    rasterScene.screenCenter = { viewport.translate.x, viewport.translate.y };
+                    rasterScene.screenHalfSize = { std::abs(viewport.scale.x) * aspectRatioScale, std::abs(viewport.scale.y) };
                 }
 
                 // The viewport of the game doesn't cover the whole depth range, and far away a small difference is a lot of distance.
@@ -1594,7 +1593,7 @@ namespace RT64 {
                 auto toShaders = [&](const interop::float3 &v) { return interop::float3{ axes.x * v.x, axes.y * v.y, axes.z * v.z }; };
                 rasterScene.space.lightDirection = toShaders(space.lightDirection);
                 rasterScene.space.lightRight = toShaders(space.lightRight);
-                rasterScene.space.worldOrigin = toShaders(space.worldOrigin);
+                rasterScene.space.cameraPosition = { space.cameraPosition.x, space.cameraPosition.y, space.cameraPosition.z * axes.x * axes.y * axes.z }; // A mirrored axis turns cross products around.
                 rasterScene.space.worldUp = toShaders(space.worldUp);
 
                 const uint32_t fogIndex = sceneFogIndex(call);
@@ -1813,6 +1812,11 @@ namespace RT64 {
                             }
 
                             RenderViewport viewportRect = convertViewportRect(call.callDesc.rect, p.resolutionScale, p.fbWidth, invRatioScale, extOriginPercentage, horizontalMisalignment, call.callDesc.rectLeftOrigin, call.callDesc.rectRightOrigin);
+                            // Whole pixels, so the edges of neighbors still match.
+                            const interop::float2 &previousMotion = call.callDesc.rectPreviousMotion;
+                            const interop::float2 &motion = call.callDesc.rectMotion;
+                            viewportRect.x += std::round((previousMotion.x + (motion.x - previousMotion.x) * p.curFrameWeight) * invRatioScale * p.resolutionScale.x);
+                            viewportRect.y += std::round((previousMotion.y + (motion.y - previousMotion.y) * p.curFrameWeight) * p.resolutionScale.y);
                             triangles.screenScale = { viewportRect.width / framebuffer.viewport.width, viewportRect.height / framebuffer.viewport.height };
                             triangles.screenOffset.x = halfPixelOffset.x + ((viewportRect.x + viewportRect.width / 2.0f) - halfViewportSize.x) / halfViewportSize.x;
                             triangles.screenOffset.y = halfPixelOffset.y + (halfViewportSize.y - (viewportRect.y + viewportRect.height / 2.0f)) / halfViewportSize.y;
@@ -1923,7 +1927,7 @@ namespace RT64 {
 #   endif
         if (sceneDepthWrites >= MinimumSceneDepthWrites) {
             if (focusUsed) {
-                updateFocus(rasterScene);
+                updateFocus(rasterScene, *p.curWorkload);
             }
 
             sceneEnd = std::min(sceneEnd, uint32_t(rasterScene.instanceIndices.size()));
@@ -1952,38 +1956,188 @@ namespace RT64 {
         checkRasterScene(rasterScene);
     }
 
-    void FramebufferRenderer::updateFocus(RasterScene &rasterScene) {
-        const float GroupDepth = 3.0f; // Mode 2: characters this many times farther than the nearest one still belong to the shot.
+    // How far the subject of a shot is: what fills the middle of the screen, or the farthest character if there is one behind it.
+    // Draws the scene again here, in a grid so coarse that it takes next to no time. Returns 0 if there is nothing on the screen.
+    static float findSubjectDistance(const RasterScene &rasterScene, const DrawData &drawData) {
+        const float CellSize = 8.0f; // In pixels of the game.
+        const uint32_t CharacterCells = 4; // Something smaller on the screen is not a subject.
+        const float MiddleWidth = 0.6f; // Of half the screen at its original ratio. What is nearer to the center counts more.
+        const float MiddleHeight = 0.7f;
+        const interop::float2 &center = rasterScene.screenCenter;
+        const interop::float2 &halfSize = rasterScene.screenHalfSize;
+        const int columns = std::clamp(int(std::ceil(2.0f * halfSize.x / CellSize)), 1, 256);
+        const int rows = std::clamp(int(std::ceil(2.0f * halfSize.y / CellSize)), 1, 256);
+        const float left = center.x - halfSize.x;
+        const float top = center.y - halfSize.y;
+        struct Cell {
+            float nearness = 0.0f; // 1 / distance.
+            bool subject = false;
+        };
+
+        std::vector<Cell> cells(columns * rows);
+        for (const RasterScene::DepthCall &call : rasterScene.depthCalls) {
+            for (uint32_t t = 0; t < call.triangleCount; t++) {
+                float x[3], y[3], nearness[3];
+                bool inFront = true;
+                for (uint32_t i = 0; i < 3; i++) {
+                    const uint32_t vertex = drawData.faceIndices[call.faceIndicesStart + t * 3 + i];
+                    const float distance = drawData.posTransformed[vertex][3];
+                    inFront = inFront && (distance > 1.0f);
+                    x[i] = (float(drawData.posScreen[vertex][0]) - left) / CellSize - 0.5f;
+                    y[i] = (float(drawData.posScreen[vertex][1]) - top) / CellSize - 0.5f;
+                    nearness[i] = 1.0f / distance;
+                }
+
+                const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+                // The camera is often behind a wall that shows only its other side.
+                if (!inFront || (std::abs(area) < 1e-6f) || (call.culling && (area > 0.0f))) {
+                    continue;
+                }
+
+                const int minX = int(std::ceil(std::clamp(std::min({ x[0], x[1], x[2] }), 0.0f, float(columns))));
+                const int maxX = int(std::floor(std::clamp(std::max({ x[0], x[1], x[2] }), -1.0f, float(columns - 1))));
+                const int minY = int(std::ceil(std::clamp(std::min({ y[0], y[1], y[2] }), 0.0f, float(rows))));
+                const int maxY = int(std::floor(std::clamp(std::max({ y[0], y[1], y[2] }), -1.0f, float(rows - 1))));
+                for (int row = minY; row <= maxY; row++) {
+                    for (int column = minX; column <= maxX; column++) {
+                        const float px = float(column), py = float(row);
+                        const float a = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / area;
+                        const float b = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / area;
+                        const float c = 1.0f - a - b;
+                        if ((a < 0.0f) || (b < 0.0f) || (c < 0.0f)) {
+                            continue;
+                        }
+
+                        Cell &cell = cells[row * columns + column];
+                        const float found = a * nearness[0] + b * nearness[1] + c * nearness[2];
+                        if (found > cell.nearness) {
+                            cell = { found, call.subject };
+                        }
+                    }
+                }
+            }
+        }
+
+        std::vector<std::pair<float, float>> middle; // Distance and weight.
+        std::vector<float> subjects;
+        std::vector<float> all;
+        float middleWeight = 0.0f;
+        for (int row = 0; row < rows; row++) {
+            for (int column = 0; column < columns; column++) {
+                const Cell &cell = cells[row * columns + column];
+                if (cell.nearness <= 0.0f) {
+                    continue;
+                }
+
+                const float distance = 1.0f / cell.nearness;
+                all.push_back(distance);
+                if (cell.subject) {
+                    subjects.push_back(distance);
+                }
+
+                const float fromCenterX = std::abs((float(column) + 0.5f) * CellSize - halfSize.x) / (halfSize.y * 4.0f / 3.0f * MiddleWidth);
+                const float fromCenterY = std::abs((float(row) + 0.5f) * CellSize - halfSize.y) / (halfSize.y * MiddleHeight);
+                if ((fromCenterX < 1.0f) && (fromCenterY < 1.0f)) {
+                    middle.emplace_back(distance, (1.0f - fromCenterX) * (1.0f - fromCenterY));
+                    middleWeight += middle.back().second;
+                }
+            }
+        }
+
+        auto farthest = [](std::vector<float> &distances) {
+            std::nth_element(distances.begin(), distances.begin() + (CharacterCells - 1), distances.end(), std::greater<float>());
+            return distances[CharacterCells - 1];
+        };
+
+        float subjectDistance = 0.0f;
+        if (!middle.empty()) {
+            std::sort(middle.begin(), middle.end());
+            float weight = 0.0f;
+            for (const auto &[distance, cellWeight] : middle) {
+                subjectDistance = distance;
+                weight += cellWeight;
+                if (weight >= (0.5f * middleWeight)) {
+                    break;
+                }
+            }
+        }
+        else if (all.size() >= CharacterCells) {
+            subjectDistance = farthest(all);
+        }
+
+        return (subjects.size() >= CharacterCells) ? std::max(subjectDistance, farthest(subjects)) : subjectDistance;
+    }
+
+    void FramebufferRenderer::updateFocus(RasterScene &rasterScene, const Workload &workload) {
+        const float SubjectMargin = 1.15f; // Nothing right behind the subject gets blurred.
         const float CloseUpDistance = 500.0f; // Mode 2: up to here the background gets the full blur, and less in wider shots.
-        const float SmoothingTime = (depthOfFieldMode == 2) ? 0.12f : 0.2f;
+        const float WideShotStrength = 0.35f;
+        const float SettleTime = 0.15f; // After a cut the scene can take a few frames to be complete.
+        const float NearerTime = 1.5f; // Mode 2: how long the subject must stay nearer to take the focus.
+        const float SceneEndTime = 2.0f;
+        const auto now = std::chrono::steady_clock::now();
+        auto secondsSince = [&](std::chrono::steady_clock::time_point time) { return std::chrono::duration<float>(now - time).count(); };
+        const bool cut = (viewCutCount != focus.viewCutCount);
+        focus.viewCutCount = viewCutCount;
+        focus.cutTime = cut ? now : focus.cutTime;
+
+        if ((focus.mode == 2) && (depthOfFieldMode != 2)) {
+            focus.sceneEndTime = now;
+        }
+
         float distance = focus.distance;
         float strength = 0.0f;
-        const std::vector<float> &distances = rasterScene.characterDistances;
-        if (depthOfFieldMode == 1) {
-            distance = std::max(depthOfFieldDistance, 1.0f);
-            strength = depthOfFieldStrength;
-        }
-        else if ((depthOfFieldMode == 2) && !distances.empty()) {
-            const float nearest = *std::min_element(distances.begin(), distances.end());
-            distance = nearest;
-            for (float d : distances) {
-                distance = (d < (nearest * GroupDepth)) ? std::max(distance, d) : distance;
+        float distanceTime = 0.2f;
+        float strengthTime = 0.2f;
+        bool jump = false;
+        if (depthOfFieldMode == 2) {
+            if (workload.workloadId != focus.subjectWorkloadId) {
+                const float found = findSubjectDistance(rasterScene, workload.drawData);
+
+                // A hand that waves or something that passes in front of the subject doesn't change the blur behind it.
+                const bool newShot = (focus.mode != 2) || (secondsSince(focus.cutTime) < SettleTime);
+                if (newShot || (found >= focus.subjectDistance)) {
+                    focus.subjectTime = now;
+                }
+
+                if ((found > 0.0f) && ((focus.subjectTime == now) || (secondsSince(focus.subjectTime) > NearerTime))) {
+                    focus.subjectDistance = found;
+                }
+
+                focus.subjectWorkloadId = workload.workloadId;
             }
 
-            strength = std::clamp(CloseUpDistance / distance, 0.35f, 1.0f);
-            distance *= 1.15f; // The matrix is in the middle of the body.
+            if (focus.subjectDistance > 0.0f) {
+                distance = focus.subjectDistance * SubjectMargin;
+                strength = depthOfFieldStrength * std::clamp(CloseUpDistance / distance, WideShotStrength, 1.0f);
+            }
+
+            distanceTime = (distance > focus.distance) ? 0.1f : 0.5f;
+            jump = secondsSince(focus.cutTime) < SettleTime;
+        }
+        else {
+            if (depthOfFieldMode == 1) {
+                distance = std::max(depthOfFieldDistance, 1.0f);
+                strength = depthOfFieldStrength;
+            }
+
+            // The blur of a cutscene goes away little by little, even if the camera jumps when it ends.
+            if (secondsSince(focus.sceneEndTime) < SceneEndTime) {
+                distanceTime = strengthTime = 0.6f;
+            }
+            else {
+                jump = cut;
+            }
         }
 
         // The focus travels between distances like the one of a real camera, but a cut shows the new shot in focus right away.
         // This isn't called while there is no blur, so the time since the last call can be long.
-        const auto now = std::chrono::steady_clock::now();
-        const bool cut = (viewCutCount != focus.viewCutCount);
-        const float elapsed = std::min(std::chrono::duration<float>(now - focus.time).count(), 0.034f);
-        const float weight = cut ? 1.0f : (1.0f - std::exp(-elapsed / SmoothingTime));
-        focus.distance = (cut || (focus.strength <= 0.0f)) ? distance : (focus.distance * std::pow(distance / focus.distance, weight));
-        focus.strength += (strength - focus.strength) * weight;
+        const float elapsed = std::min(secondsSince(focus.time), 0.05f);
+        auto approach = [&](float time) { return jump ? 1.0f : (1.0f - std::exp(-elapsed / time)); };
+        focus.distance = (focus.strength <= 0.0f) ? distance : (focus.distance * std::pow(distance / focus.distance, approach(distanceTime)));
+        focus.strength += (strength - focus.strength) * approach(strengthTime);
         focus.strength = (focus.strength > 0.01f) || (strength > 0.0f) ? focus.strength : 0.0f;
-        focus.viewCutCount = viewCutCount;
+        focus.mode = depthOfFieldMode;
         focus.time = now;
         rasterScene.focusDistance = focus.distance;
         rasterScene.focusStrength = focus.strength;

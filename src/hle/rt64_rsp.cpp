@@ -980,7 +980,7 @@ namespace RT64 {
         lookAtChanged = true;
     }
 
-    void RSP::setFog(int16_t mul, int16_t offset) {
+    void RSP::setFog(float mul, float offset) {
         fog.mul = mul;
         fog.offset = offset;
         fogChanged = true;

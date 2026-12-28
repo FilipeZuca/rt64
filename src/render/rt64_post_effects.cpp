@@ -24,6 +24,8 @@
 #include "shaders/OcclusionDepthPSMS.hlsl.spirv.h"
 #include "shaders/OcclusionCompositePS.hlsl.spirv.h"
 #include "shaders/OcclusionCompositePSMS.hlsl.spirv.h"
+#include "shaders/ReliefPS.hlsl.spirv.h"
+#include "shaders/ReliefSourcePS.hlsl.spirv.h"
 #include "shaders/BounceSourcePS.hlsl.spirv.h"
 #include "shaders/BounceSourcePSMS.hlsl.spirv.h"
 #include "shaders/BounceGatherPS.hlsl.spirv.h"
@@ -56,6 +58,8 @@
 #   include "shaders/OcclusionDepthPSMS.hlsl.dxil.h"
 #   include "shaders/OcclusionCompositePS.hlsl.dxil.h"
 #   include "shaders/OcclusionCompositePSMS.hlsl.dxil.h"
+#   include "shaders/ReliefPS.hlsl.dxil.h"
+#   include "shaders/ReliefSourcePS.hlsl.dxil.h"
 #   include "shaders/BounceSourcePS.hlsl.dxil.h"
 #   include "shaders/BounceSourcePSMS.hlsl.dxil.h"
 #   include "shaders/BounceGatherPS.hlsl.dxil.h"
@@ -88,6 +92,8 @@
 #   include "shaders/OcclusionDepthPSMS.hlsl.metal.h"
 #   include "shaders/OcclusionCompositePS.hlsl.metal.h"
 #   include "shaders/OcclusionCompositePSMS.hlsl.metal.h"
+#   include "shaders/ReliefPS.hlsl.metal.h"
+#   include "shaders/ReliefSourcePS.hlsl.metal.h"
 #   include "shaders/BounceSourcePS.hlsl.metal.h"
 #   include "shaders/BounceSourcePSMS.hlsl.metal.h"
 #   include "shaders/BounceGatherPS.hlsl.metal.h"
@@ -123,13 +129,15 @@ namespace RT64 {
     // The heights the effects work at. They keep the look and most of the cost the same at any resolution.
     static const float OcclusionHeight = 1080.0f;
     static const float BounceSourceHeight = 270.0f;
-    static const float FocusHeight = 540.0f;
+    static const float FocusHeight = 1080.0f;
+    static const float WaterSourceHeight = 540.0f;
     static const float BloomHeight = 270.0f;
     static const uint32_t BounceScale = 2; // Of the occlusion.
     static const uint32_t WideBloomScale = 4; // Of the bloom.
     static const RenderFormat OcclusionDepthFormat = RenderFormat::R32_FLOAT;
     static const RenderFormat OcclusionFormat = RenderFormat::R16G16_FLOAT;
     static const RenderFormat ShadowMapFormat = RenderFormat::R16_FLOAT;
+    static const RenderFormat ReliefFormat = RenderFormat::R16_FLOAT;
     static const RenderFormat ShadowMaskFormat = RenderFormat::R8_UNORM;
     static const RenderFormat BounceFormat = RenderFormat::R16G16B16A16_FLOAT;
     static const RenderFormat FocusFormat = RenderFormat::R16G16B16A16_FLOAT;
@@ -154,6 +162,7 @@ namespace RT64 {
     struct BounceLevel {
         float radius;
         float strength;
+        float relief; // How much the light that hits the bumps of the textures changes.
     };
 
     struct BloomLevel {
@@ -169,9 +178,9 @@ namespace RT64 {
     static const ShadowLevel ShadowLevels[] = { { 0.3f }, { 0.5f } };
     static const float CloudLevels[] = { 0.18f, 0.32f }; // Darkness.
     static const WaterLevel WaterLevels[] = { { 0.55f, 0.4f }, { 1.0f, 1.0f } };
-    static const BounceLevel BounceLevels[] = { { 350.0f, 4.0f }, { 450.0f, 10.0f } };
-    static const BloomLevel BloomLevels[] = { { 0.5f, 0.35f, 0.2f, 5.0f, 8.0f, 0.5f }, { 0.5f, 0.6f, 0.2f, 6.0f, 10.0f, 0.5f } };
-    static const float FocusRadius = 0.022f; // Largest blur, as a fraction of the height of the screen.
+    static const BounceLevel BounceLevels[] = { { 350.0f, 3.5f, 0.45f }, { 450.0f, 7.0f, 0.8f } };
+    static const BloomLevel BloomLevels[] = { { 0.65f, 0.2f, 0.15f, 5.0f, 8.0f, 0.5f }, { 0.65f, 0.32f, 0.15f, 6.0f, 10.0f, 0.5f } };
+    static const float FocusRadius = 0.007f; // Largest blur, as a fraction of the height of the screen.
 
     // PostEffects
 
@@ -206,6 +215,8 @@ namespace RT64 {
         occlusionPipeline.reset();
         occlusionBlurPipeline.reset();
         occlusionCompositePipeline.reset();
+        reliefSourcePipeline.reset();
+        reliefPipeline.reset();
         bounceSourcePipeline.reset();
         bounceGatherPipeline.reset();
         bounceBlurPipeline.reset();
@@ -248,6 +259,8 @@ namespace RT64 {
         std::unique_ptr<RenderShader> occlusionShader = POST_EFFECTS_SHADER(OcclusionPS, "PSMain");
         std::unique_ptr<RenderShader> occlusionBlurShader = POST_EFFECTS_SHADER(OcclusionBlurPS, "PSMain");
         std::unique_ptr<RenderShader> occlusionCompositeShader = useMSAA ? POST_EFFECTS_SHADER(OcclusionCompositePSMS, "PSMain") : POST_EFFECTS_SHADER(OcclusionCompositePS, "PSMain");
+        std::unique_ptr<RenderShader> reliefSourceShader = POST_EFFECTS_SHADER(ReliefSourcePS, "PSMain");
+        std::unique_ptr<RenderShader> reliefShader = POST_EFFECTS_SHADER(ReliefPS, "PSMain");
         std::unique_ptr<RenderShader> bounceSourceShader = useMSAA ? POST_EFFECTS_SHADER(BounceSourcePSMS, "PSMain") : POST_EFFECTS_SHADER(BounceSourcePS, "PSMain");
         std::unique_ptr<RenderShader> bounceGatherShader = POST_EFFECTS_SHADER(BounceGatherPS, "PSMain");
         std::unique_ptr<RenderShader> bounceBlurShader = POST_EFFECTS_SHADER(BounceBlurPS, "PSMain");
@@ -294,6 +307,10 @@ namespace RT64 {
         cutoutDesc.vertexShader = shadowMapVertexShader.get();
         cutoutDesc.pixelShader = shadowMapShader.get();
         shadowMapPipeline = device->createGraphicsPipeline(cutoutDesc);
+
+        pipelineDesc.renderTargetFormat[0] = ReliefFormat;
+        pipelineDesc.pixelShader = reliefSourceShader.get();
+        reliefSourcePipeline = device->createGraphicsPipeline(pipelineDesc);
 
         pipelineDesc.renderTargetFormat[0] = OcclusionFormat;
         pipelineDesc.pixelShader = occlusionShader.get();
@@ -349,6 +366,11 @@ namespace RT64 {
         blend.blendOpAlpha = RenderBlendOperation::ADD;
         pipelineDesc.pixelShader = occlusionCompositeShader.get();
         occlusionCompositePipeline = device->createGraphicsPipeline(pipelineDesc);
+
+        // Half leaves the scene as it is, so this one can make it brighter too.
+        blend.srcBlend = RenderBlend::DEST_COLOR;
+        pipelineDesc.pixelShader = reliefShader.get();
+        reliefPipeline = device->createGraphicsPipeline(pipelineDesc);
 
         // The light that reaches a surface comes back in the color of the surface.
         blend.srcBlend = RenderBlend::DEST_COLOR;
@@ -549,14 +571,10 @@ namespace RT64 {
         }
 
         const bool shadowsUsed = (contactShadowLevel > 0) && !sceneDraws.shadowCasters.empty();
-        if (shadowsUsed || (cloudShadowLevel > 0)) {
-            const interop::float3 &l = space.lightDirection;
-            const interop::float3 &r = space.lightRight;
-            const interop::float3 up = { l.y * r.z - l.z * r.y, l.z * r.x - l.x * r.z, l.x * r.y - l.y * r.x };
-            const interop::float3 &origin = space.worldOrigin;
-            constants.lightDirection = l;
-            constants.lightRight = r;
-            constants.shadowOrigin = { -(origin.x * r.x + origin.y * r.y + origin.z * r.z), -(origin.x * up.x + origin.y * up.y + origin.z * up.z) };
+        if (shadowsUsed || (cloudShadowLevel > 0) || (globalIlluminationLevel > 0)) {
+            constants.lightDirection = space.lightDirection;
+            constants.lightRight = space.lightRight;
+            constants.shadowOrigin = { space.cameraPosition.y, space.cameraPosition.z };
         }
 
         if (shadowsUsed) {
@@ -565,6 +583,7 @@ namespace RT64 {
 
         if (cloudShadowLevel > 0) {
             constants.backgroundWeight = CloudLevels[std::min(uint32_t(cloudShadowLevel), 2U) - 1];
+            constants.worldUp = space.worldUp;
             constants.time = secondsSinceStart();
         }
 
@@ -622,6 +641,18 @@ namespace RT64 {
         const RenderTarget *colorTarget = fbStorage->colorTarget;
         const BounceLevel &values = BounceLevels[std::min(uint32_t(level), 2U) - 1];
         const uint32_t occlusionScale = constants.scale;
+
+        // The brightness of the textures works as the height of their bumps, and the light of the shadows hits them.
+        interop::PostEffectsCB reliefConstants = constants;
+        reliefConstants.strength = values.relief;
+        setupTarget(worker, reliefTarget, colorTarget->width, colorTarget->height, ReliefFormat, "Relief");
+        drawFromScene(worker, fbStorage, reliefTarget, reliefSourcePipeline.get(), reliefConstants, shaderLibrary);
+        RenderDescriptorSet *reliefSet = createDescriptorSet(worker, occlusionDepthTarget);
+        const SmallTarget &mask = (constants.shadowStrength > 0.0f) ? shadowMaskTarget : occlusionDepthTarget;
+        descriptorSets.back()->setTexture(descriptorSets.back()->gSecondInput, reliefTarget.texture.get(), RenderTextureLayout::SHADER_READ, reliefTarget.textureView.get());
+        descriptorSets.back()->setTexture(descriptorSets.back()->gThirdInput, mask.texture.get(), RenderTextureLayout::SHADER_READ, mask.textureView.get());
+        drawIntoScene(worker, fbStorage, reliefSet, reliefPipeline.get(), reliefConstants);
+
         constants.radius = values.radius;
         constants.strength = values.strength;
 
@@ -659,7 +690,7 @@ namespace RT64 {
         constants.fogOffset = projection.fogOffset;
 
         // The scene that the water reflects: its colors and its distances.
-        constants.scale = std::max(uint32_t(std::lround(colorTarget->height / FocusHeight)), 1U);
+        constants.scale = std::max(uint32_t(std::lround(colorTarget->height / WaterSourceHeight)), 1U);
         constants.radius = 1.0f;
         setupTarget(worker, waterSourceTarget, (colorTarget->width + constants.scale - 1) / constants.scale, (colorTarget->height + constants.scale - 1) / constants.scale, FocusFormat, "Water Source");
         drawFromScene(worker, fbStorage, waterSourceTarget, focusSourcePipeline.get(), constants, shaderLibrary);
@@ -684,7 +715,10 @@ namespace RT64 {
         const float length = std::max(std::sqrt(1.0f - height * height), 1e-3f);
         const interop::float3 a = { (l.x - u.x * height) / length, (l.y - u.y * height) / length, (l.z - u.z * height) / length };
         const interop::float3 b = { u.y * a.z - u.z * a.y, u.z * a.x - u.x * a.z, u.x * a.y - u.y * a.x };
-        constants.shadowOrigin = { -dot(space.worldOrigin, a), -dot(space.worldOrigin, b) };
+        const interop::float3 &r = space.lightRight;
+        const interop::float3 lightUp = { l.y * r.z - l.z * r.y, l.z * r.x - l.x * r.z, l.x * r.y - l.y * r.x };
+        auto cameraAlong = [&](const interop::float3 &axis) { return space.cameraPosition.x * dot(axis, l) + space.cameraPosition.y * dot(axis, r) + space.cameraPosition.z * dot(axis, lightUp); };
+        constants.shadowOrigin = { cameraAlong(a), cameraAlong(b) };
 
         RenderDescriptorSet *descriptorSet = createDescriptorSet(worker, waterSourceTarget);
         descriptorSets.back()->setTexture(descriptorSets.back()->gSecondInput, waterDistanceTarget.texture.get(), RenderTextureLayout::SHADER_READ, waterDistanceTarget.textureView.get());

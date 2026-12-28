@@ -248,11 +248,13 @@ namespace RT64 {
             uint8_t depthOfFieldMode = 0;
             float depthOfFieldDistance = 0.0f;
             float depthOfFieldStrength = 0.0f;
+            uint32_t depthOfFieldSubjectTags = 0;
             uint32_t depthOfFieldTags = 0;
             uint32_t viewCutCount = 0;
             interop::float3 lightDirection = {};
             interop::float3 lightRight = {};
-            interop::float3 worldOrigin = {};
+            interop::float3 cameraPosition = {};
+            bool viewInterpolated = true;
             interop::float3 worldUp = {};
             uint8_t waterLevel = 0;
             const std::unordered_set<uint64_t> *waterTextures = nullptr;

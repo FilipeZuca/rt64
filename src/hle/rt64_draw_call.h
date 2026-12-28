@@ -90,6 +90,8 @@ namespace RT64 {
         uint32_t tileCount;
         uint32_t loadIndex;
         uint32_t loadCount;
+        interop::float2 rectPreviousMotion;
+        interop::float2 rectMotion;
         uint8_t rectAspect;
         uint8_t scissorMode;
         uint8_t textureOn;

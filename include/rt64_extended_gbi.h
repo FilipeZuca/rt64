@@ -80,7 +80,9 @@
 #define G_EX_SETVERTEXSEGMENT_V1        0x000031
 #define G_EX_SETTEXCOORDWRAPPOINT_V1    0x000032
 #define G_EX_SETRECTASPECT_V1           0x000033
-#define G_EX_MAX                        0x000034
+#define G_EX_SETFOGFACTOR_V1            0x000034
+#define G_EX_SETRECTMOTION_V1           0x000035
+#define G_EX_MAX                        0x000036
 
 #define G_EX_ORIGIN_NONE            0x800
 #define G_EX_ORIGIN_LEFT            0x0
@@ -577,6 +579,27 @@ typedef union {
     G_EX_COMMAND1(cmd, \
         PARAM(RT64_EXTENDED_OPCODE, 8, 24) | PARAM(G_EX_SETRECTASPECT_V1, 24, 0), \
         PARAM(aspect, 2, 0) \
+    )
+
+// Same as gSPFogFactor with more range and precision than its 16 bits. Both values are fixed point with 4 bits of fraction.
+#define gEXSetFogFactor(cmd, mul, offset) \
+    G_EX_COMMAND2(cmd, \
+        PARAM(RT64_EXTENDED_OPCODE, 8, 24) | PARAM(G_EX_SETFOGFACTOR_V1, 24, 0), \
+        0, \
+        \
+        (mul), \
+        (offset) \
+    )
+
+// Moves the rectangles that follow while the frames in between two frames of the game are drawn: how far they are from their
+// coordinates in the previous frame and in this one, in pixels with 6 bits of fraction. All zeroes to stop.
+#define gEXSetRectMotion(cmd, previousX, previousY, x, y) \
+    G_EX_COMMAND2(cmd, \
+        PARAM(RT64_EXTENDED_OPCODE, 8, 24) | PARAM(G_EX_SETRECTMOTION_V1, 24, 0), \
+        0, \
+        \
+        PARAM(previousX, 16, 16) | PARAM(previousY, 16, 0), \
+        PARAM(x, 16, 16) | PARAM(y, 16, 0) \
     )
 
 #endif // RT64_EXTENDED_GBI

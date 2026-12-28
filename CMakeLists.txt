@@ -110,10 +110,13 @@ set (DXC_CS_OPTS "${DXC_COMMON_OPTS}" "-E" "CSMain" "-T cs_6_3")
 set (DXC_GS_OPTS "${DXC_COMMON_OPTS}" "-E" "GSMain" "-T gs_6_3")
 set (DXC_RT_OPTS "${DXC_COMMON_OPTS}" "-D" "RT_SHADER" "-T" "lib_6_3" "-fspv-target-env=vulkan1.1spirv1.4" "-fspv-extension=SPV_KHR_ray_tracing" "-fspv-extension=SPV_EXT_descriptor_indexing")
 
+# Shaders that share a struct or a function must be built again together when it changes.
+file(GLOB SHADER_INCLUDES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/shared/*.h" "${PROJECT_SOURCE_DIR}/src/shaders/*.hlsli")
+
 function(build_shader_spirv_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
     add_custom_command(OUTPUT ${OUTNAME}.spv
         COMMAND ${DXC} ${DXC_SPV_OPTS} ${ARGN} ${FILENAME} /Fo ${OUTNAME}.spv
-        DEPENDS ${FILENAME})
+        DEPENDS ${FILENAME} ${SHADER_INCLUDES})
     add_custom_command(OUTPUT ${OUTNAME}.spirv.c
         COMMAND file_to_c ${OUTNAME}.spv ${TARGET_NAME}BlobSPIRV ${OUTNAME}.spirv.c ${OUTNAME}.spirv.h
         DEPENDS ${OUTNAME}.spv file_to_c
@@ -124,7 +127,7 @@ endfunction()
 function(build_shader_dxil_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
     add_custom_command(OUTPUT ${OUTNAME}.dxil
         COMMAND ${DXC} ${DXC_DXIL_OPTS} ${ARGN} ${FILENAME} /Fo ${OUTNAME}.dxil
-        DEPENDS ${FILENAME})
+        DEPENDS ${FILENAME} ${SHADER_INCLUDES})
     add_custom_command(OUTPUT ${OUTNAME}.dxil.c
         COMMAND file_to_c ${OUTNAME}.dxil ${TARGET_NAME}BlobDXIL ${OUTNAME}.dxil.c ${OUTNAME}.dxil.h
         DEPENDS ${OUTNAME}.dxil file_to_c
@@ -135,7 +138,7 @@ endfunction()
 function(build_shader_msl_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
     add_custom_command(OUTPUT ${OUTNAME}.spv
             COMMAND ${DXC} ${DXC_SPV_OPTS} ${ARGN} ${FILENAME} /Fo ${OUTNAME}.spv
-            DEPENDS ${FILENAME})
+            DEPENDS ${FILENAME} ${SHADER_INCLUDES})
     add_custom_command(OUTPUT ${OUTNAME}.metal
             COMMAND spirv_cross_msl ${OUTNAME}.spv ${OUTNAME}.metal
             DEPENDS ${OUTNAME}.spv spirv_cross_msl)
@@ -537,6 +540,8 @@ build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/ShadowMa
 build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionBlurPS.hlsl" "-D AO_BLUR")
 build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionCompositePS.hlsl" "-D AO_COMPOSITE")
 build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/OcclusionCompositePSMS.hlsl" "-D AO_COMPOSITE" "-D MULTISAMPLING")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/ReliefSourcePS.hlsl" "-D RELIEF_SOURCE")
+build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/ReliefPS.hlsl" "-D RELIEF")
 build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/BounceSourcePS.hlsl" "-D GI_SOURCE")
 build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/BounceSourcePSMS.hlsl" "-D GI_SOURCE" "-D MULTISAMPLING")
 build_pixel_shader(  rt64 "src/shaders/PostEffectsPS.hlsl" "src/shaders/BounceGatherPS.hlsl" "-D GI_GATHER")

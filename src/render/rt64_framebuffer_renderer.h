@@ -52,7 +52,18 @@ namespace RT64 {
         std::vector<uint32_t> cutoutPositions;
         std::vector<std::pair<uint32_t, float>> shadowCasters; // Position and strength of the shadow.
         std::vector<std::pair<uint32_t, bool>> water; // Position and whether the fog covers it.
-        std::vector<float> characterDistances; // From the camera, of the ones that are on the screen.
+
+        // Draw calls that leave depth, to find the subject of the shot.
+        struct DepthCall {
+            uint32_t faceIndicesStart;
+            uint32_t triangleCount;
+            bool subject;
+            bool culling;
+        };
+
+        std::vector<DepthCall> depthCalls;
+        interop::float2 screenCenter = {}; // In pixels of the game, as the vertices.
+        interop::float2 screenHalfSize = {};
         float focusDistance = 0.0f;
         float focusStrength = 0.0f;
 
@@ -134,6 +145,7 @@ namespace RT64 {
         uint8_t depthOfFieldMode = 0;
         float depthOfFieldDistance = 0.0f;
         float depthOfFieldStrength = 0.0f;
+        uint32_t depthOfFieldSubjectTags = 0;
         uint32_t depthOfFieldTags = 0;
         uint32_t viewCutCount = 0;
 
@@ -141,8 +153,14 @@ namespace RT64 {
         struct Focus {
             float distance = 0.0f;
             float strength = 0.0f;
+            float subjectDistance = 0.0f;
+            uint64_t subjectWorkloadId = 0; // The interpolated frames of a workload share the subject.
             uint32_t viewCutCount = 0;
+            uint8_t mode = 0;
             std::chrono::steady_clock::time_point time;
+            std::chrono::steady_clock::time_point cutTime;
+            std::chrono::steady_clock::time_point subjectTime; // The last time that the subject was as far as the focus.
+            std::chrono::steady_clock::time_point sceneEndTime; // When the last cutscene ended.
         };
 
         Focus focus;
@@ -192,6 +210,7 @@ namespace RT64 {
             bool postBlendNoise;
             bool postBlendNoiseNegative;
             uint32_t maxGameCall;
+            float curFrameWeight;
         };
 
         FramebufferRenderer(RenderWorker *worker, bool rtSupport, UserConfiguration::GraphicsAPI graphicsAPI, const ShaderLibrary *shaderLibrary);
@@ -211,7 +230,7 @@ namespace RT64 {
         bool submitDepthAccess(RenderWorker *worker, RenderFramebufferStorage *fbStorage, bool readOnly, bool &depthState);
         void submitRasterScene(RenderWorker *worker, const Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, const RasterScene &rasterScene, bool &depthState);
         void addFramebuffer(const DrawParams &p);
-        void updateFocus(RasterScene &rasterScene);
+        void updateFocus(RasterScene &rasterScene, const Workload &workload);
         void endFramebuffers(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, bool rtEnabled);
         void recordSetup(RenderWorker *worker, std::vector<BufferUploader *> bufferUploaders, RSPProcessor *rspProcessor, VertexProcessor *vertexProcessor, const OutputBuffers *outputBuffers, bool rtEnabled);
         void recordFramebuffer(RenderWorker *worker, uint32_t framebufferIndex);

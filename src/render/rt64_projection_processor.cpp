@@ -125,10 +125,19 @@ namespace RT64 {
                 prevViewTransform = rigidBody->lerp(p.prevFrameWeight, *prevViewMatrix, curViewTransform, true);
 
                 // We only interpolate the projection if the view matrix has been interpolated.
+                // The depth is not interpolated. The fog and the post effects are set up for the planes of the current frame.
                 const bool interpolateProjection = rigidBody->lerpTranslation || rigidBody->lerpRotation;
+                auto keepDepth = [&](interop::float4x4 &matrix) {
+                    for (uint32_t row = 0; row < 4; row++) {
+                        matrix[row][2] = curProjTransform[row][2];
+                    }
+                };
+
                 if (interpolateProjection) {
                     projMatrix = lerpMatrix(adjustedPrevProj, curProjTransform, p.curFrameWeight);
                     prevProjTransform = lerpMatrix(adjustedPrevProj, curProjTransform, p.prevFrameWeight);
+                    keepDepth(projMatrix);
+                    keepDepth(prevProjTransform);
                 }
                 else {
                     projMatrix = curProjTransform;

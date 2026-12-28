@@ -107,6 +107,8 @@ namespace RT64 {
         drawCall.rectLeftOrigin = G_EX_ORIGIN_NONE;
         drawCall.rectRightOrigin = G_EX_ORIGIN_NONE;
         drawCall.rectAspect = G_EX_ASPECT_AUTO;
+        drawCall.rectPreviousMotion = { 0.0f, 0.0f };
+        drawCall.rectMotion = { 0.0f, 0.0f };
         drawCall.scissorRect.reset();
         drawCall.scissorMode = 0;
         drawCall.scissorLeftOrigin = G_EX_ORIGIN_NONE;
@@ -792,11 +794,13 @@ namespace RT64 {
         workload.extended.depthOfFieldMode = extended.depthOfFieldMode;
         workload.extended.depthOfFieldDistance = extended.depthOfFieldDistance;
         workload.extended.depthOfFieldStrength = extended.depthOfFieldStrength;
+        workload.extended.depthOfFieldSubjectTags = extended.depthOfFieldSubjectTags;
         workload.extended.depthOfFieldTags = extended.depthOfFieldTags;
         workload.extended.viewCutCount = extended.viewCutCount;
         workload.extended.lightDirection = extended.lightDirection;
         workload.extended.lightRight = extended.lightRight;
-        workload.extended.worldOrigin = extended.worldOrigin;
+        workload.extended.cameraPosition = extended.cameraPosition;
+        workload.extended.viewInterpolated = extended.viewInterpolated;
         workload.extended.worldUp = extended.worldUp;
         workload.extended.waterLevel = extended.waterLevel;
         workload.extended.waterTextures = extended.waterTextures;

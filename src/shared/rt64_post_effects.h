@@ -18,7 +18,7 @@ namespace interop {
         float fogMul;
         float fogOffset;
         float radius;       // Occlusion and bounced light: how far apart surfaces can be, in game units. Depth of field: largest blur, in pixels of the small buffer.
-        float strength;     // Water: of the reflections and waves. Occlusion: darkness, 0 for none. Shadow maps: how much of the light a caster blocks. Bounced light and bloom composite: amount added. Depth of field: blur of the background, from 0 to 1.
+        float strength;     // Water: of the reflections and waves. Relief: how much the light changes. Occlusion: darkness, 0 for none. Shadow maps: how much of the light a caster blocks. Bounced light and bloom composite: amount added. Depth of field: blur of the background, from 0 to 1.
         float threshold;    // Bloom extract: brightness where the glow starts.
         float sigma;        // Bloom blur: gaussian sigma in pixels of the buffer it draws into.
         uint scale;         // Pixels of the big buffer per pixel of the small one. Bounced light blur: distance between samples.
@@ -35,19 +35,20 @@ namespace interop {
         float2 shadowOrigin;    // Position of the camera along the axes of the shadow maps, or the ones of the water, so they stay put in the world.
         float focusDistance;    // Depth of field: everything up to this distance is sharp.
         float backgroundWeight; // Bloom extract: how much the background glows compared to the scene. Lighting: darkness of the shadows of the clouds, 0 for none.
-        float3 worldUp;         // Water: direction of the sky, in the same space as the light.
+        float3 worldUp;         // Water and clouds: direction of the sky, in the same space as the light.
         float time;             // In seconds. Moves the water and the clouds.
     };
 
-    // Maps side by side: a sharp one around the player, one for what is near and one that reaches everything the game keeps active.
-    static const uint ShadowMapCount = 3;
+    // Maps side by side, from a sharp one around the player to one that reaches everything the game keeps active.
+    static const uint ShadowMapCount = 4;
     static const uint ShadowMapSize = 2048;
 #ifdef HLSL_CPU
 };
 #else
 // Half of the width a map covers, in game units.
 float shadowMapExtent(uint index) {
-    return (index == 0) ? 350.0f : ((index == 1) ? 1300.0f : 6000.0f);
+    const float extents[ShadowMapCount] = { 400.0f, 1000.0f, 2500.0f, 6000.0f };
+    return extents[index];
 }
 
 // The shadow maps start a little behind the camera and cover what is in front of it. They only move in steps of whole pixels

@@ -13,6 +13,9 @@
 //                    drawn here, with every pixel of the scene.
 //   SHADOW_MAP       draws the characters and objects again, seen from the light: maps side by side with their depths.
 //   SHADOW_MASK      draws them again over the scene, to tell their pixels from the ones that can get their shadows.
+//   RELIEF_SOURCE    scene color -> brightness, with every pixel of the scene.
+//   RELIEF           the previous one -> scene color, multiplied. Takes the brightness of the textures as their height and lights
+//                    their bumps. The characters have none.
 //   GI_SOURCE        scene color -> small buffer with the color of the surfaces, without the background.
 //   GI_GATHER        small distances and the previous one -> smaller buffer (rgb: light that the surfaces around bounce on this one,
 //                    a: its distance from the camera).
@@ -105,7 +108,7 @@ float3 noiseAndSlope(float2 x) {
 }
 #endif
 
-#if defined(AO_OCCLUSION) || defined(AO_COMPOSITE) || defined(GI_GATHER)
+#if defined(AO_OCCLUSION) || defined(AO_COMPOSITE) || defined(GI_GATHER) || defined(RELIEF)
 #if defined(AO_COMPOSITE)
 float loadDistance(int2 p) {
     const float depth = loadDepth(p);
@@ -326,6 +329,76 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     }
 
     return float4(light, P.z, 0.0f, 1.0f);
+}
+#elif defined(RELIEF_SOURCE)
+float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
+    return float4(sqrt(dot(saturate(loadInput(int2(pos.xy)).rgb), float3(0.2126f, 0.7152f, 0.0722f))), 0.0f, 0.0f, 1.0f);
+}
+#elif defined(RELIEF)
+float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
+    const float BumpHeight = 8.0f; // From black to white, in game units.
+    const float BumpSize = 1.5f;
+    const float MaxSlope = 0.8f;
+    uint width, height, sceneWidth, sceneHeight;
+    inputSize(width, height);
+    gShadowMap.GetDimensions(sceneWidth, sceneHeight);
+    const float2 size = float2(width, height);
+    const float2 sceneSize = float2(sceneWidth, sceneHeight);
+    const int2 p = min(int2(pos.xy) / int(gConstants.scale), int2(size) - 1);
+    if ((loadInput(p).r == 0.0f) || ((gConstants.shadowStrength > 0.0f) && (gShadowMask.Load(int3(int2(pos.xy), 0)) > 0.5f))) {
+        discard;
+    }
+
+    // Far away the bumps are smaller than the pixels and would only sparkle.
+    const float3 P = viewPosition(p, size);
+    const float pixelsPerUnit = sceneSize.y * 0.5f / (P.z * gConstants.tanHalfFovY);
+    const float visibility = saturate(1.5f * pixelsPerUnit - 0.5f) * surfaceVisibility(P.z);
+    if (visibility <= 0.0f) {
+        discard;
+    }
+
+    const float reach = clamp(BumpSize * pixelsPerUnit, 1.0f, 12.0f);
+    const float right = gShadowMap.SampleLevel(gLinearSampler, (pos.xy + float2(reach, 0.0f)) / sceneSize, 0);
+    const float left = gShadowMap.SampleLevel(gLinearSampler, (pos.xy - float2(reach, 0.0f)) / sceneSize, 0);
+    const float down = gShadowMap.SampleLevel(gLinearSampler, (pos.xy + float2(0.0f, reach)) / sceneSize, 0);
+    const float up = gShadowMap.SampleLevel(gLinearSampler, (pos.xy - float2(0.0f, reach)) / sceneSize, 0);
+
+    // The plane of the surface tells how far apart those points are on it. Where another surface covers one there is no bump.
+    const float3 N = surfaceNormal(p, P, size);
+    const int step = max(int(ceil(reach / float(gConstants.scale))), 1);
+    const int2 maxP = int2(size) - 1;
+    const float3 around[4] = {
+        viewPosition(min(p + int2(step, 0), maxP), size),
+        viewPosition(max(p - int2(step, 0), 0), size),
+        viewPosition(min(p + int2(0, step), maxP), size),
+        viewPosition(max(p - int2(0, step), 0), size)
+    };
+    float flatness = 1.0f;
+    [unroll]
+    for (int i = 0; i < 4; i++) {
+        flatness *= saturate(2.0f - abs(dot(around[i] - P, N)) / (0.5f + 0.001f * P.z));
+    }
+
+    const float unitsPerPixel = 1.0f / pixelsPerUnit;
+    const float3 view = P / P.z;
+    const float facing = min(dot(N, view), -0.15f);
+    const float3 across = float3(2.0f * reach * unitsPerPixel, 0.0f, 0.0f);
+    const float3 along = float3(0.0f, -2.0f * reach * unitsPerPixel, 0.0f);
+    const float3 dx = across - view * (dot(across, N) / facing);
+    const float3 dy = along - view * (dot(along, N) / facing);
+    const float3 r1 = cross(dy, N);
+    const float3 r2 = cross(N, dx);
+    const float area = dot(dx, r1);
+    float3 slope = (r1 * (right - left) + r2 * (down - up)) * (BumpHeight * sign(area) / max(abs(area), 1e-4f));
+    slope *= min(1.0f, MaxSlope / max(length(slope), 1e-4f));
+
+    const float3 bumped = normalize(N - slope);
+    const float change = (dot(bumped, gConstants.lightDirection) - dot(N, gConstants.lightDirection)) * gConstants.strength * visibility * saturate(flatness);
+    if (abs(change) < 0.004f) {
+        discard;
+    }
+
+    return float4((0.5f * (1.0f + clamp(change, -0.4f, 0.4f))).xxx, 1.0f);
 }
 #elif defined(GI_GATHER)
 float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
@@ -563,7 +636,15 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
         // The light that something else blocks already doesn't get any darker.
         uint sceneWidth, sceneHeight;
         depthSize(sceneWidth, sceneHeight);
-        const float clouds = cloudShadow(viewPosition(int2(pos.xy), float2(sceneWidth, sceneHeight))) * fogVisibility(depth);
+        const float2 sceneSize = float2(sceneWidth, sceneHeight);
+        const float3 P = viewPosition(int2(pos.xy), sceneSize);
+        float clouds = cloudShadow(P) * fogVisibility(depth);
+        const bool onCharacter = (gConstants.shadowStrength > 0.0f) && (gShadowMask.Load(int3(int2(pos.xy), 0)) > 0.5f);
+        if ((clouds > 0.0f) && !onCharacter) {
+            // On walls and trees the pattern would stretch into stripes that slide sideways.
+            clouds *= smoothstep(0.35f, 0.75f, dot(surfaceNormal(int2(pos.xy), P, sceneSize), gConstants.worldUp));
+        }
+
         light *= 1.0f - (1.0f - shadow) * clouds * gConstants.backgroundWeight;
     }
 #endif
@@ -762,9 +843,10 @@ float visibleBlur() {
 
 #if defined(DOF_SOURCE) || defined(DOF_COMPOSITE)
 // How blurred the scene is at a depth, from 0 to 1. Only what is behind the focus gets blurred, more the farther it is.
+// The sky gets less, because its clouds are the only detail that many shots have.
 float blurAmount(float depth) {
-    const float distance = isBackground(depth) ? 1e9f : viewDistance(depth);
-    return gConstants.strength * saturate(1.0f - gConstants.focusDistance / max(distance, 1.0f));
+    const float SkyBlur = 0.5f;
+    return gConstants.strength * (isBackground(depth) ? SkyBlur : saturate(1.0f - gConstants.focusDistance / max(viewDistance(depth), 1.0f)));
 }
 #endif
 
@@ -845,8 +927,8 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     }
 #endif
 
-    // The small buffer is already blurrier than the scene, so it comes in little by little.
-    return float4(loadInputSmoothly(pos.xy).rgb, saturate((blur - visible) / (3.0f * visible)));
+    // The small buffer can be blurrier than the scene already, so it comes in little by little.
+    return float4(loadInputSmoothly(pos.xy).rgb, saturate((blur - visible) / (visible * float(gConstants.scale))));
 }
 #endif
 #elif defined(BLOOM_EXTRACT) || defined(GI_SOURCE)

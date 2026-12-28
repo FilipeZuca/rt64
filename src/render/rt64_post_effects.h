@@ -33,7 +33,7 @@ namespace RT64 {
         struct SceneSpace {
             interop::float3 lightDirection = {}; // Toward the light.
             interop::float3 lightRight = {}; // Perpendicular to it.
-            interop::float3 worldOrigin = {};
+            interop::float3 cameraPosition = {}; // Along the two of them and their cross product.
             interop::float3 worldUp = {};
         };
 
@@ -76,6 +76,8 @@ namespace RT64 {
         std::unique_ptr<RenderPipeline> occlusionPipeline;
         std::unique_ptr<RenderPipeline> occlusionBlurPipeline;
         std::unique_ptr<RenderPipeline> occlusionCompositePipeline;
+        std::unique_ptr<RenderPipeline> reliefSourcePipeline;
+        std::unique_ptr<RenderPipeline> reliefPipeline;
         std::unique_ptr<RenderPipeline> bounceSourcePipeline;
         std::unique_ptr<RenderPipeline> bounceGatherPipeline;
         std::unique_ptr<RenderPipeline> bounceBlurPipeline;
@@ -93,6 +95,7 @@ namespace RT64 {
         SmallTarget waterSourceTarget;
         SmallTarget waterDistanceTarget;
         SmallTarget occlusionTargets[2];
+        SmallTarget reliefTarget;
         SmallTarget bounceSourceTarget;
         SmallTarget bounceTargets[2];
         SmallTarget focusTargets[2];

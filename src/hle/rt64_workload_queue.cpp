@@ -612,24 +612,51 @@ namespace RT64 {
             framebufferRenderer->depthOfFieldMode = workload.extended.depthOfFieldMode;
             framebufferRenderer->depthOfFieldDistance = workload.extended.depthOfFieldDistance;
             framebufferRenderer->depthOfFieldStrength = workload.extended.depthOfFieldStrength;
+            framebufferRenderer->depthOfFieldSubjectTags = workload.extended.depthOfFieldSubjectTags;
             framebufferRenderer->depthOfFieldTags = workload.extended.depthOfFieldTags;
             framebufferRenderer->viewCutCount = workload.extended.viewCutCount;
-            framebufferRenderer->space = { workload.extended.lightDirection, workload.extended.lightRight, workload.extended.worldOrigin, workload.extended.worldUp };
             framebufferRenderer->waterLevel = workload.extended.waterLevel;
             framebufferRenderer->waterTextures = workload.extended.waterTextures;
             framebufferRenderer->fadingCasterTags = workload.extended.fadingCasterTags;
             framebufferRenderer->fadingCasterStrength = workload.extended.fadingCasterStrength;
             framebufferRenderer->shadowCasterTags = workload.extended.shadowCasterTags;
+
+            auto dot = [](const interop::float3 &a, const interop::float3 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+            auto cross = [](const interop::float3 &a, const interop::float3 &b) { return interop::float3{ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; };
+
+            // Follows the camera of the interpolated matrices.
+            // Everything here has to turn as one: the axes multiply positions of tens of thousands of units.
+            const auto &cur = workload.extended;
+            interop::float3 lightDirection = cur.lightDirection;
+            interop::float3 lightRight = cur.lightRight;
+            interop::float3 cameraPosition = cur.cameraPosition;
             if (prevFrame.matched && (w < prevFrame.workloads.size())) {
-                // Follows the interpolated camera. After a cut the previous direction means nothing.
-                const auto &cur = workload.extended;
                 const auto &prev = workloads[prevFrame.workloads[w]].extended;
-                auto dot = [](const interop::float3 &a, const interop::float3 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
                 auto mix = [&](const interop::float3 &a, const interop::float3 &b) { return interop::float3{ a.x + (b.x - a.x) * curFrameWeight, a.y + (b.y - a.y) * curFrameWeight, a.z + (b.z - a.z) * curFrameWeight }; };
-                if ((cur.viewCutCount == prev.viewCutCount) && (dot(cur.lightDirection, prev.lightDirection) > 0.7f) && (dot(cur.lightRight, prev.lightRight) > 0.7f)) {
-                    framebufferRenderer->space = { mix(prev.lightDirection, cur.lightDirection), mix(prev.lightRight, cur.lightRight), mix(prev.worldOrigin, cur.worldOrigin), mix(prev.worldUp, cur.worldUp) };
+                if (cur.viewInterpolated && (dot(cur.lightDirection, prev.lightDirection) > 0.7f) && (dot(cur.lightRight, prev.lightRight) > 0.7f)) {
+                    lightDirection = mix(prev.lightDirection, cur.lightDirection);
+                    lightRight = mix(prev.lightRight, cur.lightRight);
+                    cameraPosition = mix(prev.cameraPosition, cur.cameraPosition);
                 }
             }
+
+            const float directionLength = std::max(std::sqrt(dot(lightDirection, lightDirection)), 1e-6f);
+            lightDirection = { lightDirection.x / directionLength, lightDirection.y / directionLength, lightDirection.z / directionLength };
+            const float slant = dot(lightRight, lightDirection);
+            lightRight = { lightRight.x - lightDirection.x * slant, lightRight.y - lightDirection.y * slant, lightRight.z - lightDirection.z * slant };
+            const float rightLength = std::max(std::sqrt(dot(lightRight, lightRight)), 1e-6f);
+            lightRight = { lightRight.x / rightLength, lightRight.y / rightLength, lightRight.z / rightLength };
+
+            // The direction of the sky doesn't change compared to the light.
+            const interop::float3 lightUp = cross(lightDirection, lightRight);
+            const interop::float3 sky = { dot(cur.worldUp, cur.lightDirection), dot(cur.worldUp, cur.lightRight), dot(cur.worldUp, cross(cur.lightDirection, cur.lightRight)) };
+            const interop::float3 worldUp = {
+                sky.x * lightDirection.x + sky.y * lightRight.x + sky.z * lightUp.x,
+                sky.x * lightDirection.y + sky.y * lightRight.y + sky.z * lightUp.y,
+                sky.x * lightDirection.z + sky.y * lightRight.z + sky.z * lightUp.z
+            };
+
+            framebufferRenderer->space = { lightDirection, lightRight, cameraPosition, worldUp };
 
             framebufferRenderer->resetFramebuffers(ext.workloadGraphicsWorker, ubershadersVisible, workload.extended.ditherNoiseStrength, targetManager.multisampling);
 
@@ -665,6 +692,7 @@ namespace RT64 {
                     drawParams.ubershadersOnly = ubershadersOnly;
                     drawParams.postBlendNoise = workloadConfig.postBlendNoise;
                     drawParams.postBlendNoiseNegative = workloadConfig.postBlendNoiseNegative;
+                    drawParams.curFrameWeight = curFrameWeight;
                     drawParams.maxGameCall = std::min(gameCallCountMax - gameCallCursor, fbPair.gameCallCount);
                     framebufferRenderer->addFramebuffer(drawParams);
                 }

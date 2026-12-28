@@ -93,6 +93,8 @@ namespace RT64 {
                 ExtendedAlignment rect;
                 ExtendedAlignment scissor;
                 uint8_t rectAspect;
+                interop::float2 rectPreviousMotion;
+                interop::float2 rectMotion;
             } global;
 
             uint16_t scissorLeftOriginStack[RDP_EXTENDED_STACK_SIZE];
@@ -196,6 +198,7 @@ namespace RT64 {
         void setRectAlign(const ExtendedAlignment &extAlignment);
         void setScissorAlign(const ExtendedAlignment &extAlignment);
         void setRectAspect(uint8_t aspect);
+        void setRectMotion(const interop::float2 &previousMotion, const interop::float2 &motion);
         void forceUpscale2D(bool force);
         void forceTrueBilerp(uint8_t mode);
         void forceScaleLOD(bool force);
