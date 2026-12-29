@@ -477,12 +477,12 @@ namespace RT64 {
         worker->commandList->drawInstanced(3, 1, 0, 0);
     }
 
-    void PostEffects::drawAgain(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, const SmallTarget &target, const RenderPipeline *pipeline, const SceneDraws &sceneDraws, const std::vector<SceneDraws::Draw> &draws, interop::PostEffectsCB constants) {
+    void PostEffects::drawAgain(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, const SmallTarget &target, const RenderPipeline *pipeline, const SceneDraws &sceneDraws, const std::vector<SceneDraws::Draw> &draws, interop::PostEffectsCB constants, bool clear) {
         const float scale = float(constants.scale);
         RenderDescriptorSet *descriptorSet = createDescriptorSet(worker, nullptr, nullptr, fbStorage->depthTarget);
         worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(target.texture.get(), RenderTextureLayout::COLOR_WRITE));
         worker->commandList->setFramebuffer(target.framebuffer.get());
-        if (&target == &shadowMaskTarget) {
+        if (clear) {
             worker->commandList->clearColor(0, RenderColor());
         }
 
@@ -575,6 +575,7 @@ namespace RT64 {
             constants.lightDirection = space.lightDirection;
             constants.lightRight = space.lightRight;
             constants.shadowOrigin = { space.cameraPosition.y, space.cameraPosition.z };
+            constants.worldUp = space.worldUp;
         }
 
         if (shadowsUsed) {
@@ -583,7 +584,6 @@ namespace RT64 {
 
         if (cloudShadowLevel > 0) {
             constants.backgroundWeight = CloudLevels[std::min(uint32_t(cloudShadowLevel), 2U) - 1];
-            constants.worldUp = space.worldUp;
             constants.time = secondsSinceStart();
         }
 
@@ -614,18 +614,27 @@ namespace RT64 {
         setupTarget(worker, occlusionTargets[0], occlusionDepthTarget.width, occlusionDepthTarget.height, OcclusionFormat, "Ambient Occlusion #0");
         setupTarget(worker, occlusionTargets[1], occlusionDepthTarget.width, occlusionDepthTarget.height, OcclusionFormat, "Ambient Occlusion #1");
         const bool shadowsUsed = (constants.shadowStrength > 0.0f);
-        if (shadowsUsed) {
+        const bool maskUsed = shadowsUsed || (constants.backgroundWeight > 0.0f);
+        if (maskUsed) {
             interop::PostEffectsCB maskConstants = constants;
             maskConstants.scale = 1;
+            maskConstants.strength = 1.0f;
             setupTarget(worker, shadowMaskTarget, fbStorage->colorTarget->width, fbStorage->colorTarget->height, ShadowMaskFormat, "Shadow Mask");
-            drawAgain(worker, fbStorage, shadowMaskTarget, shadowMaskPipeline.get(), sceneDraws, sceneDraws.shadowCasters, maskConstants);
+            drawAgain(worker, fbStorage, shadowMaskTarget, shadowMaskPipeline.get(), sceneDraws, sceneDraws.shadowCasters, maskConstants, true);
+            if (!sceneDraws.cloudless.empty()) {
+                maskConstants.strength = interop::ShadowMaskCloudless;
+                drawAgain(worker, fbStorage, shadowMaskTarget, shadowMaskPipeline.get(), sceneDraws, sceneDraws.cloudless, maskConstants);
+            }
+        }
+
+        if (shadowsUsed) {
             drawShadowMaps(worker, fbStorage, sceneDraws, constants);
         }
 
-        // The shaders don't read the maps without shadows, but there must be a texture there anyway.
+        // The shaders don't read the maps they don't need, but there must be a texture there anyway.
         auto addShadows = [&](RenderDescriptorSet *descriptorSet) {
             const SmallTarget &map = shadowsUsed ? shadowMapTarget : occlusionDepthTarget;
-            const SmallTarget &mask = shadowsUsed ? shadowMaskTarget : occlusionDepthTarget;
+            const SmallTarget &mask = maskUsed ? shadowMaskTarget : occlusionDepthTarget;
             PostEffectsDescriptorSet &textures = *descriptorSets.back();
             textures.setTexture(textures.gSecondInput, map.texture.get(), RenderTextureLayout::SHADER_READ, map.textureView.get());
             textures.setTexture(textures.gThirdInput, mask.texture.get(), RenderTextureLayout::SHADER_READ, mask.textureView.get());
@@ -633,8 +642,12 @@ namespace RT64 {
         };
 
         drawIntoTarget(worker, occlusionTargets[0], occlusionPipeline.get(), addShadows(createDescriptorSet(worker, occlusionDepthTarget)), constants);
-        drawIntoTarget(worker, occlusionTargets[1], occlusionBlurPipeline.get(), createDescriptorSet(worker, occlusionTargets[0]), constants);
-        drawIntoScene(worker, fbStorage, addShadows(createDescriptorSet(worker, occlusionTargets[1].texture.get(), occlusionTargets[1].textureView.get(), fbStorage->depthTarget)), occlusionCompositePipeline.get(), constants);
+        interop::PostEffectsCB blurConstants = constants;
+        blurConstants.directionX = 1;
+        drawIntoTarget(worker, occlusionTargets[1], occlusionBlurPipeline.get(), createDescriptorSet(worker, occlusionTargets[0]), blurConstants);
+        blurConstants.directionX = 4;
+        drawIntoTarget(worker, occlusionTargets[0], occlusionBlurPipeline.get(), createDescriptorSet(worker, occlusionTargets[1]), blurConstants);
+        drawIntoScene(worker, fbStorage, addShadows(createDescriptorSet(worker, occlusionTargets[0].texture.get(), occlusionTargets[0].textureView.get(), fbStorage->depthTarget)), occlusionCompositePipeline.get(), constants);
     }
 
     void PostEffects::drawBouncedLight(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, interop::PostEffectsCB constants, uint8_t level, const ShaderLibrary *shaderLibrary) {

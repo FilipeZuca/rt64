@@ -147,6 +147,7 @@ namespace RT64 {
             bool viewInterpolated = true; // Off when the matrices of the scene don't follow the ones of the previous frame.
             interop::float3 cameraPosition = {}; // Position of the camera in the world along lightDirection, lightRight and their cross product.
             interop::float3 worldUp = {}; // In the same view space.
+            uint32_t cloudlessTags = 0; // Which draw calls the shadows of the clouds skip, as in shadowCasterTags.
             uint32_t fadingCasterTags = 0; // Which of the shadowCasterTags get fadingCasterStrength for their shadow, from 0 to 1.
             float fadingCasterStrength = 1.0f;
             uint32_t shadowCasterTags = 0; // Which draw calls cast shadows: bit N for the matrix groups with N in the top 4 bits of their ID.

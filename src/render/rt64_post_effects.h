@@ -50,6 +50,7 @@ namespace RT64 {
 
             std::vector<Draw> cutouts; // Triangles with see-through parts, such as trees. They don't get occlusion or shadows.
             std::vector<Draw> shadowCasters;
+            std::vector<Draw> cloudless; // The shadows of the clouds skip them.
             std::vector<Draw> water;
             RenderVertexBufferView positionView;
             RenderIndexBufferView indexView;
@@ -127,7 +128,7 @@ namespace RT64 {
         void drawOcclusion(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, const SceneDraws &sceneDraws, const interop::PostEffectsCB &constants);
         void drawBouncedLight(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, interop::PostEffectsCB constants, uint8_t level, const ShaderLibrary *shaderLibrary);
         void drawIntoTarget(RenderWorker *worker, const SmallTarget &target, const RenderPipeline *pipeline, RenderDescriptorSet *descriptorSet, const interop::PostEffectsCB &constants);
-        void drawAgain(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, const SmallTarget &target, const RenderPipeline *pipeline, const SceneDraws &sceneDraws, const std::vector<SceneDraws::Draw> &draws, interop::PostEffectsCB constants);
+        void drawAgain(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, const SmallTarget &target, const RenderPipeline *pipeline, const SceneDraws &sceneDraws, const std::vector<SceneDraws::Draw> &draws, interop::PostEffectsCB constants, bool clear = false);
         void drawTriangles(RenderWorker *worker, const RenderPipeline *pipeline, RenderDescriptorSet *descriptorSet, const SceneDraws &sceneDraws, const std::vector<SceneDraws::Draw> &draws, interop::PostEffectsCB constants);
         void drawShadowMaps(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, const SceneDraws &sceneDraws, interop::PostEffectsCB constants);
         void drawIntoScene(RenderWorker *worker, const RenderFramebufferStorage *fbStorage, const SmallTarget &source, const RenderPipeline *pipeline, const interop::PostEffectsCB &constants);

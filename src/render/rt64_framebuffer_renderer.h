@@ -51,6 +51,7 @@ namespace RT64 {
         PostEffects::SceneSpace space;
         std::vector<uint32_t> cutoutPositions;
         std::vector<std::pair<uint32_t, float>> shadowCasters; // Position and strength of the shadow.
+        std::vector<uint32_t> cloudlessPositions;
         std::vector<std::pair<uint32_t, bool>> water; // Position and whether the fog covers it.
 
         // Draw calls that leave depth, to find the subject of the shot.
@@ -136,6 +137,7 @@ namespace RT64 {
         uint8_t cloudShadowLevel = 0;
         PostEffects::SceneSpace space; // In the view space of the scene.
         uint32_t shadowCasterTags = 0;
+        uint32_t cloudlessTags = 0;
         uint32_t fadingCasterTags = 0;
         float fadingCasterStrength = 1.0f;
         uint8_t globalIlluminationLevel = 0;

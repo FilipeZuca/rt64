@@ -617,6 +617,7 @@ namespace RT64 {
             framebufferRenderer->viewCutCount = workload.extended.viewCutCount;
             framebufferRenderer->waterLevel = workload.extended.waterLevel;
             framebufferRenderer->waterTextures = workload.extended.waterTextures;
+            framebufferRenderer->cloudlessTags = workload.extended.cloudlessTags;
             framebufferRenderer->fadingCasterTags = workload.extended.fadingCasterTags;
             framebufferRenderer->fadingCasterStrength = workload.extended.fadingCasterStrength;
             framebufferRenderer->shadowCasterTags = workload.extended.shadowCasterTags;

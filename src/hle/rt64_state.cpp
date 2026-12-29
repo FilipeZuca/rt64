@@ -804,6 +804,7 @@ namespace RT64 {
         workload.extended.worldUp = extended.worldUp;
         workload.extended.waterLevel = extended.waterLevel;
         workload.extended.waterTextures = extended.waterTextures;
+        workload.extended.cloudlessTags = extended.cloudlessTags;
         workload.extended.fadingCasterTags = extended.fadingCasterTags;
         workload.extended.fadingCasterStrength = extended.fadingCasterStrength;
         workload.extended.shadowCasterTags = extended.shadowCasterTags;

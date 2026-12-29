@@ -258,6 +258,7 @@ namespace RT64 {
             interop::float3 worldUp = {};
             uint8_t waterLevel = 0;
             const std::unordered_set<uint64_t> *waterTextures = nullptr;
+            uint32_t cloudlessTags = 0;
             uint32_t fadingCasterTags = 0;
             float fadingCasterStrength = 1.0f;
             uint32_t shadowCasterTags = 0;

@@ -40,6 +40,7 @@ namespace RT64 {
         extended.worldUp = {};
         extended.waterLevel = 0;
         extended.waterTextures = nullptr;
+        extended.cloudlessTags = 0;
         extended.fadingCasterTags = 0;
         extended.fadingCasterStrength = 1.0f;
         extended.shadowCasterTags = 0;

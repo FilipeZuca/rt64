@@ -22,7 +22,7 @@ namespace interop {
         float threshold;    // Bloom extract: brightness where the glow starts.
         float sigma;        // Bloom blur: gaussian sigma in pixels of the buffer it draws into.
         uint scale;         // Pixels of the big buffer per pixel of the small one. Bounced light blur: distance between samples.
-        uint directionX;    // Bloom blur: 1 for the horizontal pass. Water: width of the scene.
+        uint directionX;    // Bloom blur: 1 for the horizontal pass. Occlusion blur: pixels between the samples. Water: width of the scene.
         uint directionY;    // Bloom blur: 1 for the vertical pass. Water: height of the scene.
         // Passes that draw something of the scene again: from the screen position of a vertex to clip space.
         float2 positionScale;
@@ -35,13 +35,16 @@ namespace interop {
         float2 shadowOrigin;    // Position of the camera along the axes of the shadow maps, or the ones of the water, so they stay put in the world.
         float focusDistance;    // Depth of field: everything up to this distance is sharp.
         float backgroundWeight; // Bloom extract: how much the background glows compared to the scene. Lighting: darkness of the shadows of the clouds, 0 for none.
-        float3 worldUp;         // Water and clouds: direction of the sky, in the same space as the light.
+        float3 worldUp;         // Water, shadows and clouds: direction of the sky, in the same space as the light.
         float time;             // In seconds. Moves the water and the clouds.
     };
 
     // Maps side by side, from a sharp one around the player to one that reaches everything the game keeps active.
     static const uint ShadowMapCount = 4;
     static const uint ShadowMapSize = 2048;
+
+    // In the mask of the casters, which are 1: what the shadows of the clouds skip. No other shadow falls on it either.
+    static const float ShadowMaskCloudless = 0.25f;
 #ifdef HLSL_CPU
 };
 #else

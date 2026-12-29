@@ -540,6 +540,10 @@ namespace RT64 {
                     addDraw(casterPosition, strength, sceneDraws.shadowCasters);
                 }
 
+                for (uint32_t cloudlessPosition : rasterScene.cloudlessPositions) {
+                    addDraw(cloudlessPosition, 1.0f, sceneDraws.cloudless);
+                }
+
                 postEffects->recordLighting(worker, fbStorage, rasterScene.projection, sceneDraws, ambientOcclusionLevel, contactShadowLevel, cloudShadowLevel, globalIlluminationLevel, rasterScene.space, shaderLibrary);
                 switchToGraphicsPipeline();
             }
@@ -1573,6 +1577,10 @@ namespace RT64 {
                     if (contactShadowLevel > 0) {
                         rasterScene.shadowCasters.push_back({ position, hasTag(call, fadingCasterTags) ? fadingCasterStrength : 1.0f });
                     }
+                }
+
+                if ((cloudShadowLevel > 0) && hasTag(call, cloudlessTags)) {
+                    rasterScene.cloudlessPositions.push_back(position);
                 }
 
                 if (depthOfFieldMode == 2) {

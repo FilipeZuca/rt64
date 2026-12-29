@@ -148,7 +148,7 @@ float surfaceVisibility(float z) {
 // Shadows of the characters and objects. The maps hold the side of them that is farthest from the light: the light that gets to
 // a surface was blocked by them if that side is nearer to the light than the surface.
 static const float ShadowMaxDistance = 700.0f; // So nothing shows up on the floor below.
-static const float ShadowMaxRadius = 14.0f; // Of the soft edge.
+static const float ShadowMaxRadius = 5.0f; // Of the soft edge. Wider than an arm or a leg, it would dissolve them into spots.
 static const float ShadowContact = 5.0f; // The feet can be a little below the ground.
 
 struct ShadowMapPoint {
@@ -227,7 +227,9 @@ float ambientLight(int2 p, float3 P, float3 N, float2 size, float pixelsPerUnit,
     const int SampleCount = 16;
     const float discRadius = clamp(gConstants.radius * pixelsPerUnit, 2.0f, size.y * 0.08f);
     const float radius = min(gConstants.radius, discRadius / pixelsPerUnit); // Smaller up close, so faces stay clean.
-    const float rotation = float(cell.x * 4 + cell.y) * (6.2831853f / 16.0f);
+    const uint index = cell.x * 4 + cell.y;
+    const float rotation = float(index) * (6.2831853f / 16.0f);
+    const float offset = (float((index * 7) & 15) + 0.5f) / 16.0f; // At the same distances in every pixel they would draw lines along the corners.
 
     // Flat and gently curved surfaces must not darken themselves: a sample counts when it is clearly above the plane.
     const float planeBias = 0.002f * P.z;
@@ -235,7 +237,7 @@ float ambientLight(int2 p, float3 P, float3 N, float2 size, float pixelsPerUnit,
     float occlusion = 0.0f;
     [unroll]
     for (int i = 0; i < SampleCount; i++) {
-        const float t = (float(i) + 0.5f) / float(SampleCount);
+        const float t = (float(i) + offset) / float(SampleCount);
         const float angle = t * 7.0f * 6.2831853f + rotation;
         const int2 q = clamp(p + int2(round(float2(cos(angle), sin(angle)) * (t * discRadius))), 0, maxP);
         const float3 v = viewPosition(q, size) - P;
@@ -300,7 +302,7 @@ float4 PSMain(in float4 pos : SV_Position) : SV_TARGET {
         discard;
     }
 
-    return 1.0f;
+    return gConstants.strength;
 }
 #elif defined(AO_OCCLUSION)
 float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
@@ -309,14 +311,16 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const float2 size = float2(width, height);
     const int2 p = int2(pos.xy);
     const float loaded = loadInput(p).r;
-    if (loaded <= 0.0f) {
-        // Distance 0 tells the next passes to leave this pixel out. Cutouts stay clean but still darken what is around them.
-        return float4(1.0f, -loaded, 0.0f, 1.0f);
-    }
-
     const float3 P = viewPosition(p, size);
     const float3 N = surfaceNormal(p, P, size);
     const float pixelsPerUnit = size.y * 0.5f / (P.z * gConstants.tanHalfFovY);
+    if (loaded <= 0.0f) {
+        // Distance 0 tells the next passes to leave this pixel out. Cutouts stay clean but still darken what is around them.
+        // The game also draws some of the ground as one, and the shadows fall on it.
+        const bool ground = (loaded < 0.0f) && (gConstants.shadowStrength > 0.0f) && (dot(N, gConstants.worldUp) > 0.7f);
+        return float4((ground && nearShadow(P, N, pixelsPerUnit, 0.0f)) ? -1.0f : 1.0f, -loaded, 0.0f, 1.0f);
+    }
+
     const float visibility = surfaceVisibility(P.z);
     const uint2 cell = uint2(p) & 3;
     float light = 1.0f;
@@ -421,7 +425,9 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const float discRadius = clamp(gConstants.radius * pixelsPerUnit, 4.0f, size.y * 0.4f);
     const float radius = discRadius / pixelsPerUnit;
     const uint2 cell = uint2(pos.xy) & 3;
-    const float rotation = float(cell.x * 4 + cell.y) * (6.2831853f / 16.0f);
+    const uint index = cell.x * 4 + cell.y;
+    const float rotation = float(index) * (6.2831853f / 16.0f);
+    const float offset = (float((index * 7) & 15) + 0.5f) / 16.0f;
     uint sourceWidth, sourceHeight;
     gBounceSource.GetDimensions(sourceWidth, sourceHeight);
     const float2 toSource = float2(sourceWidth, sourceHeight) / size;
@@ -429,7 +435,7 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     float3 sum = 0.0f;
     [unroll]
     for (int i = 0; i < SampleCount; i++) {
-        const float t = (float(i) + 0.5f) / float(SampleCount);
+        const float t = (float(i) + offset) / float(SampleCount);
         const float angle = float(i) * 2.399963f + rotation;
         const int2 q = p + int2(round(float2(cos(angle), sin(angle)) * (t * discRadius)));
         if (all(q >= 0) && all(q <= maxP)) {
@@ -482,20 +488,33 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
         return float4(center, 0.0f, 1.0f);
     }
 
-    // Four pixels wide with half of each border, so every rotation of the pattern weighs the same.
+    // The inverse of the distance changes evenly over a flat surface. The samples that are where this surface would be belong to it,
+    // even on the ground or a wall seen from the side, and what is around a corner doesn't.
+    const float inverse = 1.0f / center.g;
+    const float right = 1.0f / max(loadInput(min(p + int2(1, 0), maxP)).g, 1e-3f) - inverse;
+    const float left = inverse - 1.0f / max(loadInput(max(p - int2(1, 0), 0)).g, 1e-3f);
+    const float down = 1.0f / max(loadInput(min(p + int2(0, 1), maxP)).g, 1e-3f) - inverse;
+    const float above = inverse - 1.0f / max(loadInput(max(p - int2(0, 1), 0)).g, 1e-3f);
+    const float2 gradient = float2((abs(right) < abs(left)) ? right : left, (abs(down) < abs(above)) ? down : above);
+
+    // Four pixels wide with half of each border, so every rotation of the pattern weighs the same. The second pass does it again
+    // with the pixels of every fourth one, which smooths out what is left of the pattern.
+    const int stride = int(gConstants.directionX);
     float sum = 0.0f;
     float weightSum = 0.0f;
-    bool shadowNear = false;
+    bool shadowNear = (stride > 1) && (loadInput(p).r < 0.0f);
     [unroll]
     for (int y = -2; y <= 2; y++) {
         [unroll]
         for (int x = -2; x <= 2; x++) {
             const float box = ((abs(x) == 2) ? 0.5f : 1.0f) * ((abs(y) == 2) ? 0.5f : 1.0f);
-            const float2 s = loadInput(clamp(p + int2(x, y), 0, maxP)).rg;
-            const float w = box * saturate(1.0f - abs(s.g - center.g) / (0.04f * center.g));
+            const int2 q = clamp(p + int2(x, y) * stride, 0, maxP);
+            const float2 s = loadInput(q).rg;
+            const float expected = max(inverse + dot(gradient, float2(q - p)), 0.1f * inverse);
+            const float w = box * saturate(1.0f - abs(s.g * expected - 1.0f) / 0.02f);
             sum += abs(s.r) * w;
             weightSum += w;
-            shadowNear = shadowNear || (s.r < 0.0f);
+            shadowNear = shadowNear || ((stride == 1) && (s.r < 0.0f));
         }
     }
 
@@ -509,7 +528,7 @@ bool looksTheSame(float3 light) { return light.r > 0.998f; }
 
 // How much of the light is blocked, from 0 to 1.
 float castShadow(int2 p) {
-    if (gShadowMask.Load(int3(p, 0)) > 0.5f) {
+    if (gShadowMask.Load(int3(p, 0)) > 0.0f) {
         return 0.0f;
     }
 
@@ -544,7 +563,7 @@ float castShadow(int2 p) {
     const float distance = distanceSum / blockers;
     const float strength = facing * found.fade * saturate((ShadowMaxDistance - distance) / (0.5f * ShadowMaxDistance));
     const uint SampleCount = 24;
-    const float radius = max(min(distance * 0.05f, ShadowMaxRadius) / found.texelSize, 1.5f);
+    const float radius = max(min(distance * 0.016f, ShadowMaxRadius) / found.texelSize, 1.5f);
     float shadow = 0.0f;
     [unroll]
     for (uint j = 0; j < SampleCount; j++) {
@@ -557,12 +576,38 @@ float castShadow(int2 p) {
     return strength * shadow / float(SampleCount);
 }
 
-// How much of the light the clouds that drift over the scene block, from 0 to 1. They are a flat pattern that the light carries down.
+// Round lumps with creases between them, from -0.3 to 1. 1 is the bottom of a crease.
+float cloudLumps(float2 x) {
+    return max(1.0f - 2.0f * abs(2.0f * noiseAndSlope(x).x - 1.0f), -0.3f);
+}
+
+// How much of the light the clouds that drift over the scene block, from 0 to 1. They are a flat pattern that the light carries down:
+// a grid where most of the cells hold a cloud, made of a row of round puffs that are bigger in the middle.
 float cloudShadow(float3 P) {
+    const float CloudCell = 2200.0f; // In game units.
     const float3 up = cross(gConstants.lightDirection, gConstants.lightRight);
-    const float2 x = (float2(dot(P, gConstants.lightRight), dot(P, up)) + gConstants.shadowOrigin) / 1500.0f + gConstants.time * float2(0.055f, 0.02f);
-    const float shape = 0.57f * noiseAndSlope(x).x + 0.28f * noiseAndSlope(2.1f * x + 17.0f + gConstants.time * 0.01f).x + 0.15f * noiseAndSlope(4.3f * x + 41.0f).x;
-    return smoothstep(0.52f, 0.70f, shape);
+    const float2 x = (float2(dot(P, gConstants.lightRight), dot(P, up)) + gConstants.shadowOrigin) / CloudCell + gConstants.time * float2(0.037f, 0.0135f);
+    const int2 base = int2(floor(x - 0.5f));
+    float outside = 1.0f; // Distance to the closest cloud, negative inside.
+    [unroll]
+    for (int i = 0; i < 4; i++) {
+        const int2 cell = base + int2(i & 1, i >> 1);
+        const float size = 0.65f + 0.4f * randomValue(cell + int2(211, 0));
+        const float tilt = 0.9f * (randomValue(cell + int2(0, 211)) - 0.5f);
+        const float2 center = float2(cell) + 0.5f + 0.5f * (float2(randomValue(cell + int2(307, 0)), randomValue(cell + int2(0, 307))) - 0.5f);
+        const bool empty = (randomValue(cell) > 0.75f);
+        [unroll]
+        for (int k = 0; k < 5; k++) {
+            const float along = float(k - 2) * 0.5f;
+            const float2 r = float2(randomValue(cell + int2(401, 13 * k)), randomValue(cell + int2(13 * k, 401))) - 0.5f;
+            const float2 puff = float2(0.3f * along, 0.3f * along * tilt + 0.16f * r.x);
+            const float radius = 0.19f - 0.09f * along * along + 0.1f * r.y;
+            outside = min(outside, empty ? 1.0f : (length(x - center - puff * size) - radius * size));
+        }
+    }
+
+    outside += 0.05f * cloudLumps(7.0f * x + 3.0f) + 0.02f * cloudLumps(17.0f * x + 40.0f);
+    return smoothstep(0.018f, -0.018f, outside);
 }
 #else
 float4 loadLight(int2 p) { return loadInput(p); }
@@ -638,8 +683,9 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
         depthSize(sceneWidth, sceneHeight);
         const float2 sceneSize = float2(sceneWidth, sceneHeight);
         const float3 P = viewPosition(int2(pos.xy), sceneSize);
-        float clouds = cloudShadow(P) * fogVisibility(depth);
-        const bool onCharacter = (gConstants.shadowStrength > 0.0f) && (gShadowMask.Load(int3(int2(pos.xy), 0)) > 0.5f);
+        const float mask = gShadowMask.Load(int3(int2(pos.xy), 0));
+        const bool onCharacter = (mask > 0.5f);
+        float clouds = (onCharacter || (mask < 0.5f * ShadowMaskCloudless)) ? cloudShadow(P) * fogVisibility(depth) : 0.0f;
         if ((clouds > 0.0f) && !onCharacter) {
             // On walls and trees the pattern would stretch into stripes that slide sideways.
             clouds *= smoothstep(0.35f, 0.75f, dot(surfaceNormal(int2(pos.xy), P, sceneSize), gConstants.worldUp));
