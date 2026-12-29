@@ -126,16 +126,25 @@ float3 viewPosition(int2 p, float2 size) {
     return float3(ndc.x * (size.x / size.y), -ndc.y, 1.0f) * float3(z * gConstants.tanHalfFovY, z * gConstants.tanHalfFovY, z);
 }
 
-// Surface normal from the neighbors closest in depth on each axis, to avoid smearing across silhouettes. The border of the
-// screen only has a neighbor on one side.
+// How far a surface is from the plane that its next two pixels on one side are on (the inverse of the distance is linear on the screen).
+float planeError(float z, float next, float afterNext) {
+    return abs(2.0f / next - 1.0f / afterNext - 1.0f / z);
+}
+
+// Surface normal from the neighbors on the same plane on each axis, to avoid smearing across silhouettes. The closest in depth isn't
+// always the one: where the ground meets a trunk, both are. The border of the screen only has a neighbor on one side.
 float3 surfaceNormal(int2 p, float3 P, float2 size) {
     const int2 maxP = int2(size) - 1;
     const float3 Pr = viewPosition(min(p + int2(1, 0), maxP), size);
     const float3 Pl = viewPosition(max(p - int2(1, 0), 0), size);
     const float3 Pd = viewPosition(min(p + int2(0, 1), maxP), size);
     const float3 Pu = viewPosition(max(p - int2(0, 1), 0), size);
-    const float3 dx = (p.x == 0) || ((p.x < maxP.x) && (abs(Pr.z - P.z) < abs(P.z - Pl.z))) ? (Pr - P) : (P - Pl);
-    const float3 dy = (p.y == 0) || ((p.y < maxP.y) && (abs(Pd.z - P.z) < abs(P.z - Pu.z))) ? (Pd - P) : (P - Pu);
+    const float right = planeError(P.z, Pr.z, viewPosition(min(p + int2(2, 0), maxP), size).z);
+    const float left = planeError(P.z, Pl.z, viewPosition(max(p - int2(2, 0), 0), size).z);
+    const float down = planeError(P.z, Pd.z, viewPosition(min(p + int2(0, 2), maxP), size).z);
+    const float up = planeError(P.z, Pu.z, viewPosition(max(p - int2(0, 2), 0), size).z);
+    const float3 dx = (p.x == 0) || ((p.x < maxP.x) && (right < left)) ? (Pr - P) : (P - Pl);
+    const float3 dy = (p.y == 0) || ((p.y < maxP.y) && (down < up)) ? (Pd - P) : (P - Pu);
     const float3 N = normalize(cross(dy, dx));
     return (dot(N, P) > 0.0f) ? -N : N;
 }
@@ -526,17 +535,70 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
 float4 loadLight(int2 p) { return loadInput(p).rrrg; }
 bool looksTheSame(float3 light) { return light.r > 0.998f; }
 
-// How much of the light is blocked, from 0 to 1.
-float castShadow(int2 p) {
-    if (gShadowMask.Load(int3(p, 0)) > 0.0f) {
-        return 0.0f;
+// How directly the light hits a surface that can get a shadow, from 0 to 1. The ones that cast them can't.
+float shadowFacing(int2 p, float3 N) {
+    return (gShadowMask.Load(int3(p, 0)) > 0.0f) ? 0.0f : smoothstep(0.05f, 0.3f, dot(N, gConstants.lightDirection));
+}
+
+float planeDistance(float2 position, float2 size, float3 P, float3 N) {
+    const float2 ndc = (position / size) * 2.0f - 1.0f;
+    const float3 ray = float3(ndc.x * (size.x / size.y) * gConstants.tanHalfFovY, -ndc.y * gConstants.tanHalfFovY, 1.0f);
+    return dot(P, N) / dot(ray, N);
+}
+
+// The samples of a pixel that are on the plane of a surface.
+uint samplesOnPlane(int2 p, float2 size, float3 P, float3 N) {
+    const float2 center = float2(p) + 0.5f;
+    const float expected = planeDistance(center, size, P, N);
+    const float2 slope = float2(planeDistance(center + float2(1.0f, 0.0f), size, P, N), planeDistance(center + float2(0.0f, 1.0f), size, P, N)) - expected;
+    const float tolerance = 0.1f * (abs(slope.x) + abs(slope.y)) + 0.0005f * expected;
+#if defined(MULTISAMPLING)
+    uint width, height, count;
+    gDepth.GetDimensions(width, height, count);
+    uint samples = 0;
+    const float scale = (count == 2) ? -0.5f : 0.5f; // From the standard positions to the ones of generateMultisamplingPattern.
+    [loop]
+    for (uint i = 0; i < count; i++) {
+        const float z = viewDistance(gDepth.Load(p, i)); // The plane was found with the first one of every pixel.
+        samples |= (abs(z - expected - dot(slope, gDepth.GetSamplePosition(i) - gDepth.GetSamplePosition(0)) * scale) < tolerance) ? (1U << i) : 0U;
     }
 
+    return samples;
+#else
+    return (abs(viewDistance(loadDepth(p)) - expected) < tolerance) ? 1U : 0U;
+#endif
+}
+
+// How much of the light is blocked, from 0 to 1, and the samples of the pixel where it is. Next to what casts a shadow, a pixel
+// can hold some of it and some of the ground: only the ground gets darker.
+float castShadow(int2 p, inout uint samples) {
     uint width, height;
     depthSize(width, height);
     const float2 size = float2(width, height);
-    const float3 P = viewPosition(p, size);
-    const float facing = smoothstep(0.05f, 0.3f, dot(surfaceNormal(p, P, size), gConstants.lightDirection));
+    float3 P = viewPosition(p, size);
+    float3 N = surfaceNormal(p, P, size);
+    float facing = shadowFacing(p, N);
+    const bool caster = (gShadowMask.Load(int3(p, 0)) > 0.0f);
+    bool casterNear = caster;
+    const int2 around[4] = { int2(0, 1), int2(1, 0), int2(-1, 0), int2(0, -1) };
+    [loop]
+    for (uint n = 0; n < 4; n++) {
+        const int2 q = clamp(p + around[n], 0, int2(size) - 1);
+        casterNear = casterNear || (gShadowMask.Load(int3(q, 0)) > 0.0f);
+        if (caster && (facing <= 0.0f)) {
+            P = viewPosition(q, size);
+            N = surfaceNormal(q, P, size);
+            facing = shadowFacing(q, N);
+        }
+    }
+
+    if (casterNear && (facing > 0.0f)) {
+        samples = samplesOnPlane(p, size, P, N);
+        if (samples == 0) {
+            return 0.0f;
+        }
+    }
+
     const float noise = frac(52.9829189f * frac(dot(float2(p), float2(0.06711056f, 0.00583715f))));
     const ShadowMapPoint found = findOnShadowMaps(P, noise);
     if ((facing <= 0.0f) || (found.fade <= 0.0f)) {
@@ -614,7 +676,12 @@ float4 loadLight(int2 p) { return loadInput(p); }
 bool looksTheSame(float3 light) { return max(light.r, max(light.g, light.b)) < 0.004f; }
 #endif
 
+#if defined(AO_COMPOSITE) && defined(MULTISAMPLING)
+float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0, out uint coverage : SV_Coverage) : SV_TARGET {
+    coverage = 0xFFFFFFFFU;
+#else
 float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
+#endif
     uint width, height;
     inputSize(width, height);
     const int2 maxP = int2(width, height) - 1;
@@ -673,7 +740,11 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     float shadow = 0.0f;
     if (shadowNear) {
         // Occlusion counts less in the shadow, so the two together don't turn black.
-        shadow = castShadow(int2(pos.xy)) * fogVisibility(depth);
+        uint samples = 0xFFFFFFFFU;
+        shadow = castShadow(int2(pos.xy), samples) * fogVisibility(depth);
+#   if defined(MULTISAMPLING)
+        coverage = (shadow > 0.0f) ? samples : coverage;
+#   endif
         light = lerp(light, 1.0f, 0.6f * shadow) * (1.0f - shadow * gConstants.shadowStrength);
     }
 
@@ -878,7 +949,8 @@ float4 PSMain(in float4 pos : SV_Position, in float distance : TEXCOORD0) : SV_T
 
     const float pattern = noiseAndSlope((x + float2(6.0f, -4.0f) * gConstants.time) / 17.0f).x * 0.6f + noiseAndSlope((x - float2(5.0f, 7.0f) * gConstants.time) / 8.0f).x * 0.4f;
     const float foam = smoothstep(0.0f, 0.25f, closeness * 1.2f + pattern * 0.5f - 0.78f) * 0.6f * gConstants.strength;
-    result = lerp(result, float4(0.92f, 0.96f, 1.0f, 1.0f), foam);
+    const float light = saturate(dot(sceneColor(pos.xy / size), float3(0.3f, 0.6f, 0.1f)) * 2.2f); // Dark places have darker foam.
+    result = lerp(result, float4(float3(0.92f, 0.96f, 1.0f) * light, 1.0f), foam);
     return result * fogVisibility((gConstants.depthMul / distance + gConstants.depthAdd) * 0.5f + 0.5f);
 }
 #elif defined(DOF_SOURCE) || defined(DOF_BLUR) || defined(DOF_COMPOSITE)
@@ -924,13 +996,27 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const int2 maxP = int2(width, height) - 1;
     const int2 p = int2(pos.xy);
     const float4 center = loadInput(p);
+    const float visible = visibleBlur();
     // In focus, the result only matters next to a silhouette, where it takes the color of what is behind.
-    const float limit = (center.a > visibleBlur()) ? center.a : 1.0f;
+    if (center.a <= visible) {
+        float near = 0.0f;
+        [unroll]
+        for (int n = 0; n < 8; n++) {
+            const int k = (n < 4) ? n : (n + 1);
+            near = max(near, loadInput(clamp(p + int2(k % 3, k / 3) - 1, 0, maxP)).a);
+        }
+
+        if (near <= visible) {
+            return center;
+        }
+    }
+
+    const float limit = (center.a > visible) ? center.a : 1.0f;
     const float disc = min(limit * gConstants.radius + 1.0f, gConstants.radius); // Nothing reaches this pixel from farther away.
-    const int SampleCount = 48;
+    const int SampleCount = int(clamp(disc * disc * 4.0f, 12.0f, 48.0f)); // A small disc has few pixels to take.
     float3 sum = center.rgb * (center.a + 1e-3f);
     float weightSum = center.a + 1e-3f;
-    [unroll]
+    [loop]
     for (int i = 0; i < SampleCount; i++) {
         const float r = sqrt((float(i) + 0.5f) / float(SampleCount)) * disc;
         const float angle = float(i) * 2.399963f;
