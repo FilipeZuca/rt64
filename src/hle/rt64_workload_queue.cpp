@@ -944,6 +944,7 @@ namespace RT64 {
         uint32_t displayRateForTicks = 0;
         int processCursor = -1;
         bool frameReduction = false;
+        int64_t previousFastestFrameMicro = INT64_MAX;
         while (threadsRunning) {
             {
                 std::unique_lock<std::mutex> cursorLock(cursorMutex);
@@ -1119,14 +1120,18 @@ namespace RT64 {
                 bool skipWorkloadNow = false;
                 uint32_t targetIndex = 0;
                 uint32_t framesRendered = 0;
-                int64_t renderTimeTotalMicro = 0;
+                int64_t fastestFrameMicro = INT64_MAX;
                 for (uint32_t frame = 0; (frame < displayFrames) && !skipWorkloadNow; frame++) {
                     // Evaluate if this frame should be skipped. Measure the current time and compare it to what frame is estimated should be have been rendered by now.
                     if ((frame > 0) && (originalTimeMicro > 0)) {
                         const int64_t currentTimeMicro = workloadTimer.elapsedMicroseconds() - setupTimeMicro;
                         const int64_t expectedTimeMicro = frame * maxTimePerFrameMicro;
-                        const int64_t measuredFrameMicro = renderTimeTotalMicro / framesRendered;
-                        if ((currentTimeMicro > expectedTimeMicro) || ((currentTimeMicro + measuredFrameMicro) > adjustedTimeWindowMicro)) {
+
+                        // One slow frame doesn't take away the next one if all that is left still fits at the usual pace.
+                        const int64_t usualFrameMicro = std::min(fastestFrameMicro, previousFastestFrameMicro);
+                        const int64_t remainingTimeMicro = adjustedTimeWindowMicro - currentTimeMicro;
+                        const bool catchesUp = ((displayFrames - frame) * usualFrameMicro) <= remainingTimeMicro;
+                        if (((currentTimeMicro > expectedTimeMicro) && !catchesUp) || (usualFrameMicro > remainingTimeMicro)) {
                             displayTicks += workload.viOriginalRate;
                             skippedFrames = true;
                             continue;
@@ -1176,8 +1181,8 @@ namespace RT64 {
                     threadRenderFrame(curFrame, prevFrame, workloadConfig, workload.debuggerRenderer, workload.debuggerCamera, curFrameWeight, prevFrameWeight, deltaTimeMs,
                         interpolationTargetKey, interpolationTargetFbPairIndex, overrideTarget, overrideModifier, velocityUploaderUsed, uploadExtras, tileInterpolationUsed, lookAtInterpolationUsed);
 
-                    // Add total time the frame took to render.
-                    renderTimeTotalMicro += workloadTimer.elapsedMicroseconds() - renderTimeMicro;
+                    // Keep the time of the frame that took the least to render.
+                    fastestFrameMicro = std::min(fastestFrameMicro, workloadTimer.elapsedMicroseconds() - renderTimeMicro);
 
                     // After one frame is rendered, we indicate the workload has been processed so the present thread can start presenting frames as soon as it can.
                     if (frame == 0) {
@@ -1207,6 +1212,8 @@ namespace RT64 {
 
                     framesRendered++;
                 }
+
+                previousFastestFrameMicro = fastestFrameMicro;
 
                 // Set the skipped parameter on the frame counter if the workload wasn't skipped but some of its frames were.
                 if (skippedFrames && !skipWorkloadNow) {

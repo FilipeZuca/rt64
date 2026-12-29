@@ -41,6 +41,8 @@ namespace RT64 {
 
     struct RasterScene {
         std::vector<uint32_t> instanceIndices;
+        std::vector<uint32_t> drawOrder; // The instance indices as they're drawn. Never moved past the post effects.
+        uint64_t workloadId = 0; // 0 while the game is still adding to it.
 
         // Positions in the instance indices where the post effects are recorded before drawing. UINT32_MAX if they're not used.
         uint32_t lightingPosition = UINT32_MAX;

@@ -575,7 +575,7 @@ namespace RT64 {
         for (uint32_t position = 0; position < instanceCount; position++) {
             recordPostEffects(position);
 
-            const uint32_t i = rasterScene.instanceIndices[position];
+            const uint32_t i = rasterScene.drawOrder[position];
             const InstanceDrawCall &drawCall = instanceDrawCallVector[i];
             switch (drawCall.type) {
             case InstanceDrawCall::Type::IndexedTriangles: 
@@ -1382,6 +1382,261 @@ namespace RT64 {
     }
 #endif
 
+    // Decals read depth while almost everything else writes it, and the GPU has to finish what it's doing for each change between the two, which
+    // takes a lot longer with MSAA. The ground of a street can have hundreds of them. They're drawn together after the opaque draw calls that
+    // follow them, except the ones that cover a decal on the screen: those wait too, for the next round.
+    static void updateDrawOrder(RasterScene &rasterScene, const std::vector<InstanceDrawCall> &drawCalls, const DrawData &drawData) {
+        struct Bounds {
+            interop::float2 min = { FLT_MAX, FLT_MAX };
+            interop::float2 max = { -FLT_MAX, -FLT_MAX };
+
+            void add(const interop::float2 &point) {
+                min = { std::min(min.x, point.x), std::min(min.y, point.y) };
+                max = { std::max(max.x, point.x), std::max(max.y, point.y) };
+            }
+
+            bool overlaps(const Bounds &other) const {
+                return (min.x < other.max.x) && (other.min.x < max.x) && (min.y < other.max.y) && (other.min.y < max.y);
+            }
+        };
+
+        struct Triangle {
+            interop::float2 points[3];
+            Bounds bounds;
+            float depth; // Of the first point.
+            interop::float2 depthChange; // With each pixel.
+
+            float depthAt(const interop::float2 &point) const {
+                return depth + depthChange.x * (point.x - points[0].x) + depthChange.y * (point.y - points[0].y);
+            }
+        };
+
+        struct Shape {
+            uint32_t instanceIndex;
+            bool decal;
+            Bounds bounds;
+            std::vector<Triangle> triangles;
+        };
+
+        const float NearPlane = 1.0f;
+        const uint32_t MaximumWaiting = 64; // Each one is compared to all the draw calls that follow it.
+        const size_t MaximumPairs = 128;
+        auto addTriangle = [](const hlslpp::float3 (&vertices)[3], bool culling, Shape &shape) {
+            Triangle triangle;
+            for (uint32_t i = 0; i < 3; i++) {
+                triangle.points[i] = { vertices[i].x, vertices[i].y };
+            }
+
+            const hlslpp::float3 u = vertices[1] - vertices[0];
+            const hlslpp::float3 v = vertices[2] - vertices[0];
+            const float area = float(u.x) * float(v.y) - float(v.x) * float(u.y);
+            if ((area == 0.0f) || (culling && (area > 0.0f))) {
+                return;
+            }
+
+            triangle.depth = vertices[0].z;
+            triangle.depthChange.x = (float(u.z) * float(v.y) - float(v.z) * float(u.y)) / area;
+            triangle.depthChange.y = (float(v.z) * float(u.x) - float(u.z) * float(v.x)) / area;
+            for (const interop::float2 &point : triangle.points) {
+                triangle.bounds.add(point);
+                shape.bounds.add(point);
+            }
+
+            // All of them end up going around the same way.
+            if (area < 0.0f) {
+                std::swap(triangle.points[1], triangle.points[2]);
+            }
+
+            shape.triangles.emplace_back(triangle);
+        };
+
+        auto makeShape = [&](uint32_t instanceIndex, bool decal) {
+            const auto &triangles = drawCalls[instanceIndex].triangles;
+            const bool culling = triangles.shaderDesc.flags.culling;
+            Shape shape = { instanceIndex, decal };
+            shape.triangles.reserve(triangles.faceCount);
+            for (uint32_t t = 0; t < triangles.faceCount; t++) {
+                const uint32_t *vertices = &drawData.faceIndices[triangles.indexStart + t * 3];
+                hlslpp::float3 screen[4];
+                uint32_t screenCount = 0;
+                for (uint32_t i = 0; i < 3; i++) {
+                    const hlslpp::float4 &from = drawData.posTransformed[vertices[i]];
+                    const hlslpp::float4 &to = drawData.posTransformed[vertices[(i + 1) % 3]];
+                    const float fromInside = float(from.w) - NearPlane;
+                    const float toInside = float(to.w) - NearPlane;
+                    if (fromInside > 0.0f) {
+                        screen[screenCount++] = drawData.posScreen[vertices[i]];
+                    }
+
+                    // Cut what is behind the camera.
+                    if ((fromInside > 0.0f) != (toInside > 0.0f)) {
+                        const hlslpp::float4 cut = from + (to - from) * (fromInside / (fromInside - toInside));
+                        const interop::RSPViewport &viewport = drawData.rspViewports[drawData.viewProjIndices[vertices[i]]];
+                        screen[screenCount++] = (cut.xyz / hlslpp::float3(cut.w, -cut.w, cut.w)) * viewport.scale + viewport.translate;
+                    }
+                }
+
+                for (uint32_t i = 2; i < screenCount; i++) {
+                    addTriangle({ screen[0], screen[i - 1], screen[i] }, culling, shape);
+                }
+            }
+
+            return shape;
+        };
+
+        // Whether the surface comes as close to the decal as the shader of the decals allows, anywhere in the area that both cover. If the surface
+        // goes after the decal, being in front is enough: with MSAA, a decal that is drawn later shows on the edges of what hides it.
+        auto trianglesTouch = [](const Triangle &decal, const Triangle &surface, bool surfaceLater) {
+            const float SharedEdge = 1.0f / 16.0f; // In pixels of the game. The pieces of the ground are next to each other.
+            const float Margin = 2.0f; // The frames in between move everything a little.
+            interop::float2 area[9] = { decal.points[0], decal.points[1], decal.points[2] };
+            uint32_t areaCount = 3;
+            for (uint32_t i = 0; (i < 3) && (areaCount > 0); i++) {
+                const interop::float2 &start = surface.points[i];
+                const interop::float2 edge = { surface.points[(i + 1) % 3].x - start.x, surface.points[(i + 1) % 3].y - start.y };
+                const float limit = SharedEdge * std::sqrt(edge.x * edge.x + edge.y * edge.y);
+                auto inside = [&](const interop::float2 &point) { return edge.x * (point.y - start.y) - edge.y * (point.x - start.x) - limit; };
+                interop::float2 cut[9];
+                uint32_t cutCount = 0;
+                for (uint32_t j = 0; j < areaCount; j++) {
+                    const interop::float2 &from = area[j];
+                    const interop::float2 &to = area[(j + 1) % areaCount];
+                    const float fromInside = inside(from);
+                    const float toInside = inside(to);
+                    if (fromInside > 0.0f) {
+                        cut[cutCount++] = from;
+                    }
+
+                    if ((fromInside > 0.0f) != (toInside > 0.0f)) {
+                        const float t = fromInside / (fromInside - toInside);
+                        cut[cutCount++] = { from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t };
+                    }
+                }
+
+                std::copy_n(cut, cutCount, area);
+                areaCount = cutCount;
+            }
+
+            uint32_t nearer = 0;
+            uint32_t farther = 0;
+            for (uint32_t i = 0; i < areaCount; i++) {
+                const float depth = surface.depthAt(area[i]);
+                const float difference = depth - decal.depthAt(area[i]);
+                const float coplanarTolerance = 0.0005f * std::max(2.0f * (1.0f - depth), 0.125f); // At least CoplanarDepthTolerance().
+                const float tolerance = Margin * std::max(coplanarTolerance, std::abs(decal.depthChange.x) + std::abs(decal.depthChange.y));
+                nearer += (difference < -tolerance) ? 1 : 0;
+                farther += (difference > tolerance) ? 1 : 0;
+            }
+
+            return (surfaceLater || (nearer < areaCount)) && (farther < areaCount);
+        };
+
+        auto touches = [&](const Shape &shape, const std::vector<Shape> &others) {
+            for (const Shape &other : others) {
+                if (!shape.bounds.overlaps(other.bounds)) {
+                    continue;
+                }
+
+                // Waiting for no reason is always safe, and takes less time than comparing two detailed models.
+                if ((shape.triangles.size() * other.triangles.size()) > MaximumPairs) {
+                    return true;
+                }
+
+                for (const Triangle &a : shape.triangles) {
+                    if (!a.bounds.overlaps(other.bounds)) {
+                        continue;
+                    }
+
+                    for (const Triangle &b : other.triangles) {
+                        if (a.bounds.overlaps(b.bounds) && (shape.decal ? trianglesTouch(a, b, false) : trianglesTouch(b, a, other.decal))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        };
+
+        std::vector<uint32_t> &drawOrder = rasterScene.drawOrder;
+        std::vector<Shape> waiting;
+        std::vector<Shape> nextWaiting;
+        std::vector<Bounds> waitingBounds;
+
+        // Rules out most of the draw calls without going through their triangles.
+        auto nearWaiting = [&](const InstanceDrawCall &drawCall) {
+            Bounds bounds;
+            for (uint32_t i = 0; i < drawCall.triangles.faceCount * 3; i++) {
+                const uint32_t vertex = drawData.faceIndices[drawCall.triangles.indexStart + i];
+                if (float(drawData.posTransformed[vertex].w) <= NearPlane) {
+                    return true;
+                }
+
+                bounds.add({ drawData.posScreen[vertex].x, drawData.posScreen[vertex].y });
+            }
+
+            return std::any_of(waitingBounds.begin(), waitingBounds.end(), [&](const Bounds &other) { return bounds.overlaps(other); });
+        };
+
+        auto drawWaiting = [&]() {
+            while (!waiting.empty()) {
+                nextWaiting.clear();
+                for (Shape &shape : waiting) {
+                    if (shape.decal && !touches(shape, nextWaiting)) {
+                        drawOrder.push_back(shape.instanceIndex);
+                    }
+                    else {
+                        nextWaiting.emplace_back(std::move(shape));
+                    }
+                }
+
+                waiting.clear();
+                for (Shape &shape : nextWaiting) {
+                    if (!shape.decal && !touches(shape, waiting)) {
+                        drawOrder.push_back(shape.instanceIndex);
+                    }
+                    else {
+                        waiting.emplace_back(std::move(shape));
+                    }
+                }
+            }
+
+            waitingBounds.clear();
+        };
+
+        const uint32_t instanceCount = uint32_t(rasterScene.instanceIndices.size());
+        drawOrder.reserve(instanceCount);
+        for (uint32_t position = 0; position < instanceCount; position++) {
+            const uint32_t instanceIndex = rasterScene.instanceIndices[position];
+            const InstanceDrawCall &drawCall = drawCalls[instanceIndex];
+            const interop::OtherMode otherMode = (drawCall.type == InstanceDrawCall::Type::IndexedTriangles) ? drawCall.triangles.shaderDesc.otherMode : interop::OtherMode();
+            const bool depthOfVertices = (drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && !drawCall.triangles.vertexTestZ && (otherMode.zSource() != G_ZS_PRIM);
+            const bool decal = depthOfVertices && (otherMode.zMode() == ZMODE_DEC) && !otherMode.zUpd();
+            const bool opaque = depthOfVertices && (otherMode.zMode() != ZMODE_DEC) && otherMode.zCmp() && otherMode.zUpd() && !interop::Blender::usesAlphaBlend(otherMode);
+            const bool effects = (position == rasterScene.lightingPosition) || (position == rasterScene.waterPosition) || (position == rasterScene.focusPosition) || (position == rasterScene.sceneEndPosition);
+            if (effects || (!decal && !opaque) || (waiting.size() >= MaximumWaiting)) {
+                drawWaiting();
+            }
+
+            if (!decal && (!opaque || waiting.empty() || !nearWaiting(drawCall))) {
+                drawOrder.push_back(instanceIndex);
+                continue;
+            }
+
+            Shape shape = makeShape(instanceIndex, decal);
+            if (decal || touches(shape, waiting)) {
+                waitingBounds.push_back(shape.bounds);
+                waiting.emplace_back(std::move(shape));
+            }
+            else {
+                drawOrder.push_back(instanceIndex);
+            }
+        }
+
+        drawWaiting();
+        assert(drawOrder.size() == instanceCount);
+    }
+
     void FramebufferRenderer::addFramebuffer(const DrawParams &p) {
         assert(p.fbStorage != nullptr);
         
@@ -1459,10 +1714,27 @@ namespace RT64 {
         testZIndexBufferView = RenderIndexBufferView(testZIndexBuffer, uint32_t(outputBuffers.testZIndexBuffer.allocatedSize), RenderFormat::R32_UINT);
 
         RasterScene rasterScene;
+        RasterScene previousScene;
+        auto sameDrawCalls = [](const RasterScene &a, const RasterScene &b) {
+            return (a.workloadId > 0) && (a.workloadId == b.workloadId) && (a.instanceIndices == b.instanceIndices) && (a.lightingPosition == b.lightingPosition) && (a.waterPosition == b.waterPosition) &&
+                (a.focusPosition == b.focusPosition) && (a.sceneEndPosition == b.sceneEndPosition);
+        };
+
         auto checkRasterScene = [&](RasterScene &rasterScene) {
             if (!rasterScene.instanceIndices.empty()) {
                 uint32_t sceneIndex = static_cast<uint32_t>(targetDrawCall.rasterScenes.size());
                 targetDrawCall.rasterScenes.push_back(rasterScene);
+
+                // The frames in between have the same draw calls.
+                RasterScene &addedScene = targetDrawCall.rasterScenes.back();
+                addedScene.workloadId = p.curWorkload->workloadId;
+                if (sameDrawCalls(addedScene, previousScene)) {
+                    addedScene.drawOrder = std::move(previousScene.drawOrder);
+                }
+                else {
+                    updateDrawOrder(addedScene, instanceDrawCallVector, drawData);
+                }
+
                 targetDrawCall.sceneIndices.push_back({ sceneIndex, false });
                 rasterScene.instanceIndices.clear();
 
@@ -1472,6 +1744,10 @@ namespace RT64 {
                 return false;
             }
         };
+
+        if (!targetDrawCall.rasterScenes.empty()) {
+            previousScene = std::move(targetDrawCall.rasterScenes.front());
+        }
 
         targetDrawCall.rasterScenes.clear();
 
