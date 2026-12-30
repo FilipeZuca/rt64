@@ -45,6 +45,9 @@ namespace interop {
 
     // In the mask of the casters, which are 1: what the shadows of the clouds skip. No other shadow falls on it either.
     static const float ShadowMaskCloudless = 0.25f;
+
+    // In the same mask: the water that gets waves. The shadows bend with them. Low enough for the shadows of the clouds to fall on it.
+    static const float ShadowMaskWater = 0.1f;
 #ifdef HLSL_CPU
 };
 #else

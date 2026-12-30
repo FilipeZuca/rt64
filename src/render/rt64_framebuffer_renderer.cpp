@@ -529,6 +529,15 @@ namespace RT64 {
             }
         };
 
+        // The lighting comes first and also needs to know where the water is.
+        auto addWaterDraws = [&]() {
+            if (sceneDraws.water.empty()) {
+                for (const auto &[waterPosition, fog] : rasterScene.water) {
+                    addDraw(waterPosition, 1.0f, sceneDraws.water, fog);
+                }
+            }
+        };
+
         auto recordPostEffects = [&](uint32_t position) {
             if (position == rasterScene.lightingPosition) {
                 switchToDepthRead();
@@ -544,16 +553,14 @@ namespace RT64 {
                     addDraw(cloudlessPosition, 1.0f, sceneDraws.cloudless);
                 }
 
+                addWaterDraws();
                 postEffects->recordLighting(worker, fbStorage, rasterScene.projection, sceneDraws, ambientOcclusionLevel, contactShadowLevel, cloudShadowLevel, globalIlluminationLevel, rasterScene.space, shaderLibrary);
                 switchToGraphicsPipeline();
             }
 
             if (position == rasterScene.waterPosition) {
                 switchToDepthRead();
-                for (const auto &[waterPosition, fog] : rasterScene.water) {
-                    addDraw(waterPosition, 1.0f, sceneDraws.water, fog);
-                }
-
+                addWaterDraws();
                 postEffects->recordWater(worker, fbStorage, rasterScene.projection, sceneDraws, waterLevel, rasterScene.space, shaderLibrary);
                 switchToGraphicsPipeline();
             }

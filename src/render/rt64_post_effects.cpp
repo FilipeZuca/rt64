@@ -584,8 +584,9 @@ namespace RT64 {
 
         if (cloudShadowLevel > 0) {
             constants.backgroundWeight = CloudLevels[std::min(uint32_t(cloudShadowLevel), 2U) - 1];
-            constants.time = secondsSinceStart();
         }
+
+        constants.time = secondsSinceStart();
 
         const bool occlusionUsed = (constants.strength > 0.0f) || (constants.shadowStrength > 0.0f) || (constants.backgroundWeight > 0.0f);
         if (!occlusionUsed && (globalIlluminationLevel == 0)) {
@@ -621,6 +622,11 @@ namespace RT64 {
             maskConstants.strength = 1.0f;
             setupTarget(worker, shadowMaskTarget, fbStorage->colorTarget->width, fbStorage->colorTarget->height, ShadowMaskFormat, "Shadow Mask");
             drawAgain(worker, fbStorage, shadowMaskTarget, shadowMaskPipeline.get(), sceneDraws, sceneDraws.shadowCasters, maskConstants, true);
+            if (shadowsUsed && !sceneDraws.water.empty()) {
+                maskConstants.strength = interop::ShadowMaskWater;
+                drawAgain(worker, fbStorage, shadowMaskTarget, shadowMaskPipeline.get(), sceneDraws, sceneDraws.water, maskConstants);
+            }
+
             if (!sceneDraws.cloudless.empty()) {
                 maskConstants.strength = interop::ShadowMaskCloudless;
                 drawAgain(worker, fbStorage, shadowMaskTarget, shadowMaskPipeline.get(), sceneDraws, sceneDraws.cloudless, maskConstants);

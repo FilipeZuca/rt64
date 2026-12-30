@@ -106,6 +106,24 @@ float3 noiseAndSlope(float2 x) {
     const float k = a - b - c + d;
     return float3(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, du * (float2(b - a, c - a) + k * u.yx));
 }
+
+// Slope of the surface at a point of the water, in game units. The waves that are too small for the pixels are left out.
+float2 waveSlope(float2 x, float pixelSize) {
+    const float wavelengths[4] = { 310.0f, 125.0f, 54.0f, 23.0f };
+    const float heights[4] = { 0.050f, 0.060f, 0.050f, 0.034f };
+    const float2 speeds[4] = { float2(26.0f, 9.0f), float2(-15.0f, 17.0f), float2(9.0f, -15.0f), float2(-8.0f, -7.0f) };
+    float2 slope = 0.0f;
+    [unroll]
+    for (int i = 0; i < 4; i++) {
+        float2 turn;
+        sincos(float(i) * 1.1f + 0.4f, turn.x, turn.y);
+        const float2 turned = float2(x.x * turn.y - x.y * turn.x, x.x * turn.x + x.y * turn.y);
+        const float2 g = noiseAndSlope((turned + speeds[i] * gConstants.time) / wavelengths[i]).yz;
+        slope += float2(g.x * turn.y + g.y * turn.x, g.y * turn.y - g.x * turn.x) * (heights[i] * saturate(wavelengths[i] / (6.0f * pixelSize) - 0.5f));
+    }
+
+    return slope;
+}
 #endif
 
 #if defined(AO_OCCLUSION) || defined(AO_COMPOSITE) || defined(GI_GATHER) || defined(RELIEF)
@@ -159,6 +177,12 @@ float surfaceVisibility(float z) {
 static const float ShadowMaxDistance = 700.0f; // So nothing shows up on the floor below.
 static const float ShadowMaxRadius = 5.0f; // Of the soft edge. Wider than an arm or a leg, it would dissolve them into spots.
 static const float ShadowContact = 5.0f; // The feet can be a little below the ground.
+
+// Water lets most of the light in, so there is less shadow on it than on the ground. What there is forms below the surface: the
+// waves bend it and its edges are softer.
+static const float WaterShadowStrength = 0.65f;
+static const float WaterShadowDepth = 160.0f;
+static const float WaterShadowRadius = 5.0f;
 
 struct ShadowMapPoint {
     float2 texel;
@@ -535,9 +559,18 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
 float4 loadLight(int2 p) { return loadInput(p).rrrg; }
 bool looksTheSame(float3 light) { return light.r > 0.998f; }
 
+bool castsShadow(int2 p) {
+    return gShadowMask.Load(int3(p, 0)) > (1.5f * ShadowMaskWater);
+}
+
+bool isWater(int2 p) {
+    const float mask = gShadowMask.Load(int3(p, 0));
+    return (mask > (0.5f * ShadowMaskWater)) && !castsShadow(p);
+}
+
 // How directly the light hits a surface that can get a shadow, from 0 to 1. The ones that cast them can't.
 float shadowFacing(int2 p, float3 N) {
-    return (gShadowMask.Load(int3(p, 0)) > 0.0f) ? 0.0f : smoothstep(0.05f, 0.3f, dot(N, gConstants.lightDirection));
+    return castsShadow(p) ? 0.0f : smoothstep(0.05f, 0.3f, dot(N, gConstants.lightDirection));
 }
 
 float planeDistance(float2 position, float2 size, float3 P, float3 N) {
@@ -578,13 +611,13 @@ float castShadow(int2 p, inout uint samples) {
     float3 P = viewPosition(p, size);
     float3 N = surfaceNormal(p, P, size);
     float facing = shadowFacing(p, N);
-    const bool caster = (gShadowMask.Load(int3(p, 0)) > 0.0f);
+    const bool caster = castsShadow(p);
     bool casterNear = caster;
     const int2 around[4] = { int2(0, 1), int2(1, 0), int2(-1, 0), int2(0, -1) };
     [loop]
     for (uint n = 0; n < 4; n++) {
         const int2 q = clamp(p + around[n], 0, int2(size) - 1);
-        casterNear = casterNear || (gShadowMask.Load(int3(q, 0)) > 0.0f);
+        casterNear = casterNear || castsShadow(q);
         if (caster && (facing <= 0.0f)) {
             P = viewPosition(q, size);
             N = surfaceNormal(q, P, size);
@@ -599,6 +632,14 @@ float castShadow(int2 p, inout uint samples) {
         }
     }
 
+    const bool water = isWater(p);
+    if (water) {
+        const float3 front = cross(gConstants.worldUp, gConstants.lightRight);
+        const float2 x = float2(dot(P, gConstants.lightRight), dot(P, cross(gConstants.lightDirection, gConstants.lightRight))) + gConstants.shadowOrigin;
+        const float2 slope = waveSlope(x, 2.0f * P.z * gConstants.tanHalfFovY / (size.y * sqrt(max(-dot(normalize(P), gConstants.worldUp), 0.02f))));
+        P += (gConstants.lightRight * slope.x + front * slope.y) * WaterShadowDepth;
+    }
+
     const float noise = frac(52.9829189f * frac(dot(float2(p), float2(0.06711056f, 0.00583715f))));
     const ShadowMapPoint found = findOnShadowMaps(P, noise);
     if ((facing <= 0.0f) || (found.fade <= 0.0f)) {
@@ -607,7 +648,8 @@ float castShadow(int2 p, inout uint samples) {
 
     // The farther the caster, the softer its shadow. The first samples find out how far it is.
     const uint SearchCount = 12;
-    const float searchRadius = max(ShadowMaxRadius / found.texelSize, 2.0f);
+    const float softest = water ? WaterShadowRadius : ShadowMaxRadius;
+    const float searchRadius = max(softest / found.texelSize, 2.0f);
     float distanceSum = 0.0f;
     float blockers = 0.0f;
     [unroll]
@@ -623,9 +665,9 @@ float castShadow(int2 p, inout uint samples) {
     }
 
     const float distance = distanceSum / blockers;
-    const float strength = facing * found.fade * saturate((ShadowMaxDistance - distance) / (0.5f * ShadowMaxDistance));
+    const float strength = (water ? WaterShadowStrength : 1.0f) * facing * found.fade * saturate((ShadowMaxDistance - distance) / (0.5f * ShadowMaxDistance));
     const uint SampleCount = 24;
-    const float radius = max(min(distance * 0.016f, ShadowMaxRadius) / found.texelSize, 1.5f);
+    const float radius = max((water ? softest : min(distance * 0.016f, softest)) / found.texelSize, 1.5f);
     float shadow = 0.0f;
     [unroll]
     for (uint j = 0; j < SampleCount; j++) {
@@ -697,7 +739,8 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
 
 #if defined(AO_COMPOSITE)
     const bool cloudsUsed = (gConstants.backgroundWeight > 0.0f);
-    const bool shadowNear = min(min(s[0].r, s[1].r), min(s[2].r, s[3].r)) < 0.0f;
+    // The waves can take a shadow farther than the small buffer looks for it.
+    const bool shadowNear = (min(min(s[0].r, s[1].r), min(s[2].r, s[3].r)) < 0.0f) || ((gConstants.shadowStrength > 0.0f) && isWater(int2(pos.xy)));
     [unroll]
     for (int n = 0; n < 4; n++) {
         s[n].rgb = abs(s[n].rgb);
@@ -773,24 +816,6 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     return float4(light, 1.0f);
 }
 #elif defined(WATER)
-// Slope of the surface at a point of the water, in game units. The waves that are too small for the pixels are left out.
-float2 waveSlope(float2 x, float pixelSize) {
-    const float wavelengths[4] = { 310.0f, 125.0f, 54.0f, 23.0f };
-    const float heights[4] = { 0.050f, 0.060f, 0.050f, 0.034f };
-    const float2 speeds[4] = { float2(26.0f, 9.0f), float2(-15.0f, 17.0f), float2(9.0f, -15.0f), float2(-8.0f, -7.0f) };
-    float2 slope = 0.0f;
-    [unroll]
-    for (int i = 0; i < 4; i++) {
-        float2 turn;
-        sincos(float(i) * 1.1f + 0.4f, turn.x, turn.y);
-        const float2 turned = float2(x.x * turn.y - x.y * turn.x, x.x * turn.x + x.y * turn.y);
-        const float2 g = noiseAndSlope((turned + speeds[i] * gConstants.time) / wavelengths[i]).yz;
-        slope += float2(g.x * turn.y + g.y * turn.x, g.y * turn.y - g.x * turn.x) * (heights[i] * saturate(wavelengths[i] / (6.0f * pixelSize) - 0.5f));
-    }
-
-    return slope;
-}
-
 float aspectRatio() {
     return float(gConstants.directionX) / float(gConstants.directionY);
 }
